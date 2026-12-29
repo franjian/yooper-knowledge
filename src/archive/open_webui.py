@@ -65,7 +65,8 @@ def run(snapshot: Path, user_id: str, conn: psycopg.Connection) -> int:
     try:
         if not source.execute("SELECT 1 FROM user WHERE id = ?", (user_id,)).fetchone():
             raise SystemExit("OPEN_WEBUI_USER_ID is not an account in this Open WebUI")
-        chats = source.execute("SELECT id, title, chat FROM chat WHERE user_id = ? ORDER BY id", (user_id,)).fetchall()
+        # No ORDER BY: SQLite would sort these large rows through a file, and the container is read-only.
+        chats = source.execute("SELECT id, title, chat FROM chat WHERE user_id = ?", (user_id,)).fetchall()
         others = source.execute("SELECT count(*) FROM chat WHERE user_id <> ?", (user_id,)).fetchone()[0]
     finally:
         source.close()

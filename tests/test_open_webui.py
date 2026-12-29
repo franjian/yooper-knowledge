@@ -155,6 +155,14 @@ def test_a_title_changed_in_the_archive_stays(importer, live, db):
     assert db.execute("SELECT title FROM conversation").fetchone() == ("Mine",)
 
 
+def test_large_chats_need_no_temporary_file(importer, live, db):
+    """SQLite sorts large rows through a file, and the container has nowhere to write one."""
+    for n in range(4):
+        put(live, f"c{n}", {**chat(msg("user", "q", 0)), "files": "x" * 5_000_000})
+    assert importer() == 0
+    assert count(db, "conversation") == 4
+
+
 def test_the_snapshot_holds_no_sign_in_data(live, tmp_path):
     put(live, "c", chat(msg("user", "q", 0)))
     copy = tmp_path / "copy.db"
