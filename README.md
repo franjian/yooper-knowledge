@@ -9,7 +9,8 @@ Run it on a private network: the database holds whatever people typed.
     LiteLLM --OTLP/HTTP--> receiver --> Postgres (pgvector)
 
 - `src/archive/otlp.py` reads LiteLLM's spans; `store.py` writes conversations without doubles;
-  `receiver.py` is the endpoint; `open_webui.py` is the importer; `migrations/` is the schema.
+  `receiver.py` is the endpoint; `open_webui.py` is the importer; `review.py` is the publish filter;
+  `migrations/` is the schema.
 - The receiver has no published port. LiteLLM reaches it on the Docker network `query-archive-ingest`,
   which this stack creates, so **start this stack before LiteLLM** on a new host.
 - If the receiver is down, LiteLLM drops those calls and keeps answering.
@@ -47,6 +48,32 @@ and a user who can read the file; as root, set `HOME` or `VAULT_FP_DIR` so the f
   calls and tool output are not. A second run adds only what is new.
 - If Open WebUI also goes through LiteLLM, add its key alias to `SKIP_SOURCES`, or each chat is stored twice.
   Chats Open WebUI never saves (temporary ones), or that are deleted before the next run, are then not archived.
+
+## Choose what may be published
+
+Nothing leaves the archive by itself. `review.py` sorts your own chats (not the gateway's calls) into *ready for
+approval* and *held back*, and a chat is copied into the separate `published` schema only when you approve it.
+
+    bin/review-chats.sh          # chats that are new or changed
+    bin/review-chats.sh --all    # every chat, after changing the rules or PRIVATE_WORDS
+
+- Fixed rules hold back credentials, IP and hardware addresses, internal host names, email addresses, phone
+  numbers, street addresses and the names in `PRIVATE_WORDS` (`kind:word`, separated by commas; the kinds are
+  `work`, `people`, `address` and `network`). A chat model on the same machine (llama.cpp's server, port
+  `LOCAL_MODEL_PORT`, default 8080) judges the rest. If it is unsure or does not answer, the chat is held back.
+- The filter's container has no way out to the internet, so chat text cannot leave the machine.
+- A held chat can be approved with an override, except one that may hold a credential.
+- A chat that changes after it was approved leaves the copy at once and waits again.
+- Rows in `never_publish` (engine, source id) keep a chat out altogether.
+- `archive_public`, the role for a public site, can read the copy and nothing else.
+
+There is no page to approve on yet. As `archive_owner`:
+
+    select conversation_id, state, reasons, decision from review order by 1;
+    select publish_approve(<id>, conversation_digest(<id>));        -- add ", true" to override a hold
+    select publish_withdraw(<id>);                                  -- unpublish, or keep private
+
+The filter misses things. Read a chat before you approve it.
 
 ## Test
 

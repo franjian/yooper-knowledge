@@ -10,16 +10,18 @@ from psycopg import sql
 MIGRATIONS = Path(__file__).parent / "migrations"
 
 
-def run(dsn: str, ingest_password: str) -> list[str]:
+def run(dsn: str, passwords: dict[str, str]) -> list[str]:
     applied: list[str] = []
     with psycopg.connect(dsn) as conn:
         conn.execute("SELECT pg_advisory_xact_lock(727401)")
-        for role in ("archive_ingest", "archive_app"):  # archive_app gets its login in phase 3
+        # archive_app and archive_public get a login when something uses them.
+        for role in ("archive_ingest", "archive_app", "archive_filter", "archive_public"):
             if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
                 conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
-        conn.execute(
-            sql.SQL("ALTER ROLE archive_ingest LOGIN PASSWORD {}").format(sql.Literal(ingest_password))
-        )
+        for role, password in passwords.items():
+            conn.execute(
+                sql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(role), sql.Literal(password))
+            )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS schema_migration"
             " (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"
@@ -34,4 +36,5 @@ def run(dsn: str, ingest_password: str) -> list[str]:
 
 
 if __name__ == "__main__":
-    print("applied:", run(os.environ["OWNER_DATABASE_URL"], os.environ["INGEST_PASSWORD"]) or "nothing new")
+    passwords = {"archive_ingest": os.environ["INGEST_PASSWORD"], "archive_filter": os.environ["FILTER_PASSWORD"]}
+    print("applied:", run(os.environ["OWNER_DATABASE_URL"], passwords) or "nothing new")

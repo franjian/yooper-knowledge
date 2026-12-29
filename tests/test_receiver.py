@@ -191,4 +191,4 @@ def test_ingest_role_cannot_read_or_delete(client, db, captured):
 def test_migrations_are_idempotent():
     import os
 
-    assert migrate.run(os.environ["TEST_DATABASE_URL"], "test") == []
+    assert migrate.run(os.environ["TEST_DATABASE_URL"], {"archive_ingest": "test"}) == []
