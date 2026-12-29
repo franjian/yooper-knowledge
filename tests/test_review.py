@@ -207,6 +207,15 @@ def test_only_the_owners_chats_are_sorted_and_each_version_once(db, model):
     assert verdict(db, mine)[0] == "ready"
 
 
+def test_two_runs_cannot_overlap(db, model):
+    add(PLAIN)
+    with psycopg.connect(FILTER, autocommit=True) as first:
+        review.run(first, WORDS, model)
+        with pytest.raises(SystemExit, match="still running"):
+            check(model, everything=True)
+    check(model, everything=True)
+
+
 def test_a_wrong_private_word_stops_the_run():
     with pytest.raises(SystemExit):
         review.private_words("friend:Bob")

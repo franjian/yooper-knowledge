@@ -203,6 +203,9 @@ def judge(title: str, texts: list[str], words: dict[str, re.Pattern[str]], model
 
 def run(conn: psycopg.Connection, words: dict[str, re.Pattern[str]], model: Model, everything: bool = False) -> int:
     """Check every chat that is new, changed or was not fully checked. Returns how many are left unchecked."""
+    # Two runs would overwrite each other's verdicts, perhaps with those of older rules. Held until conn closes.
+    if not conn.execute("SELECT pg_try_advisory_lock(727402)").fetchone()[0]:
+        raise SystemExit("another review is still running")
     todo = [r[0] for r in conn.execute(
         """SELECT c.id FROM conversation c LEFT JOIN review r ON r.conversation_id = c.id
            WHERE c.engine = ANY(%s)
