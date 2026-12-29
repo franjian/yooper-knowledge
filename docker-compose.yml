@@ -66,6 +66,26 @@ services:
       retries: 3
       start_period: 10s
 
+  # One-off jobs: bin/import-*.sh starts it with the snapshot to read.
+  import:
+    image: query-archive:local
+    profiles: [import]
+    user: "${ARCHIVE_UID:-1000}:${ARCHIVE_GID:-1000}"
+    volumes:
+      - type: bind
+        source: ${VAULT_FP_DIR:-${HOME:?}/.cache/homelab-vault}
+        target: /run/vault-fp
+        read_only: true
+        bind: {create_host_path: false}
+    environment:
+      SECRET_GUARD_FP: /run/vault-fp/fingerprints.json
+      DATABASE_URL: postgresql://archive_ingest:${DB_INGEST_PASSWORD:?}@db:5432/archive
+    networks: [db]
+    mem_limit: 512m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
 networks:
   db:
     internal: true

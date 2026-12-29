@@ -1,15 +1,15 @@
 # query-archive
 
 Keeps every question you ask an AI engine, and the answers, in one Postgres database you run yourself.
-It listens to a [LiteLLM](https://github.com/BerriAI/litellm) gateway. Importers for other sources, search
-and web pages are planned.
+It listens to a [LiteLLM](https://github.com/BerriAI/litellm) gateway and imports
+[Open WebUI](https://github.com/open-webui/open-webui) chats. More importers, search and web pages are planned.
 
 Run it on a private network: the database holds whatever people typed.
 
     LiteLLM --OTLP/HTTP--> receiver --> Postgres (pgvector)
 
 - `src/archive/otlp.py` reads LiteLLM's spans; `store.py` writes conversations without doubles;
-  `receiver.py` is the endpoint; `migrations/` is the schema.
+  `receiver.py` is the endpoint; `open_webui.py` is the importer; `migrations/` is the schema.
 - The receiver has no published port. LiteLLM reaches it on the Docker network `query-archive-ingest`,
   which this stack creates, so **start this stack before LiteLLM** on a new host.
 - If the receiver is down, LiteLLM drops those calls and keeps answering.
@@ -33,6 +33,20 @@ Write `.env` with the names in `.env.tmpl`. The `{{vault:...}}` placeholders are
 own tool; put your values there instead. Then:
 
     docker compose up -d --build
+
+## Import Open WebUI chats
+
+    OPEN_WEBUI_USER_ID=<account id> bin/import-open-webui.sh /path/to/webui.db
+
+Run it nightly, from a timer or cron. It needs Open WebUI's SQLite file (not Postgres), `python3` on the host,
+and a user who can read the file; as root, set `HOME` or `VAULT_FP_DIR` so the fingerprint file is found.
+
+- It copies only the chats and account ids to a temporary folder, reads that copy, and deletes it.
+- It imports one account. For the others it logs only how many chats it left out.
+- Questions, answers and the names of attachments are kept, with edited and regenerated versions. Thinking, tool
+  calls and tool output are not. A second run adds only what is new.
+- If Open WebUI also goes through LiteLLM, add its key alias to `SKIP_SOURCES`, or each chat is stored twice.
+  Chats Open WebUI never saves (temporary ones), or that are deleted before the next run, are then not archived.
 
 ## Test
 

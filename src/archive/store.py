@@ -87,20 +87,23 @@ def save(
     messages: Sequence[Message],
     started_at: datetime,
     last_at: datetime,
+    title: str | None = None,
 ) -> tuple[int, int]:
     """Store a conversation, masked. Returns its id and how many messages were new.
 
+    The title is only set on a new conversation, so one changed in the archive stays changed.
     Raises mask.Unavailable, before anything is written, when secrets cannot be recognised.
     """
     source_id, messages = mask(source_id), masked(messages)
+    title = mask(clean_text(title)) if title else None
     conversation_id = conn.execute(
-        """INSERT INTO conversation AS c (engine, source_id, source, model, started_at, last_at)
-           VALUES (%s, %s, %s, %s, %s, %s)
+        """INSERT INTO conversation AS c (engine, source_id, source, model, title, started_at, last_at)
+           VALUES (%s, %s, %s, %s, %s, %s, %s)
            ON CONFLICT (engine, source_id) DO UPDATE
              SET last_at = greatest(c.last_at, excluded.last_at),
                  started_at = least(c.started_at, excluded.started_at)
            RETURNING id""",
-        (engine, source_id, source, model, started_at, last_at),
+        (engine, source_id, source, model, title, started_at, last_at),
     ).fetchone()[0]
     new = 0
     for m, digest in zip(messages, hashes(messages), strict=True):
