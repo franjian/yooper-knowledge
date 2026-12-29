@@ -14,7 +14,7 @@ def run(dsn: str, passwords: dict[str, str]) -> list[str]:
     applied: list[str] = []
     with psycopg.connect(dsn) as conn:
         conn.execute("SELECT pg_advisory_xact_lock(727401)")
-        # archive_app and archive_public get a login when something uses them.
+        # archive_public gets a login when something uses it.
         for role in ("archive_ingest", "archive_app", "archive_filter", "archive_public"):
             if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
                 conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
@@ -36,5 +36,6 @@ def run(dsn: str, passwords: dict[str, str]) -> list[str]:
 
 
 if __name__ == "__main__":
-    passwords = {"archive_ingest": os.environ["INGEST_PASSWORD"], "archive_filter": os.environ["FILTER_PASSWORD"]}
+    passwords = {"archive_ingest": os.environ["INGEST_PASSWORD"], "archive_filter": os.environ["FILTER_PASSWORD"],
+                 "archive_app": os.environ["APP_PASSWORD"]}
     print("applied:", run(os.environ["OWNER_DATABASE_URL"], passwords) or "nothing new")

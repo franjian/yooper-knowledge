@@ -41,10 +41,11 @@ def fingerprints(tmp_path, monkeypatch) -> Path:
 
 @pytest.fixture(scope="session", autouse=True)
 def schema():
-    passwords = {"archive_ingest": "test", "archive_filter": "test"}
+    passwords = {"archive_ingest": "test", "archive_filter": "test", "archive_app": "test"}
     assert migrate.run(OWNER, passwords) == ["001_init.sql", "002_publish.sql"]
     os.environ["DATABASE_URL"] = INGEST
     os.environ["SKIP_SOURCES"] = "bot-*, health-check,"
+    os.environ["HANDOVER_TOKEN"] = "made-up-token-for-tests"
 
 
 @pytest.fixture

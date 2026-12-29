@@ -10,6 +10,7 @@ Run it on a private network: the database holds whatever people typed.
 
 - `src/archive/otlp.py` reads LiteLLM's spans; `store.py` writes conversations without doubles;
   `receiver.py` is the endpoint; `open_webui.py` is the importer; `review.py` is the publish filter;
+  `handover.py` serves an approval page;
   `migrations/` is the schema.
 - The receiver has no published port. LiteLLM reaches it on the Docker network `query-archive-ingest`,
   which this stack creates, so **start this stack before LiteLLM** on a new host.
@@ -67,7 +68,23 @@ approval* and *held back*, and a chat is copied into the separate `published` sc
 - Rows in `never_publish` (engine, source id) keep a chat out altogether.
 - `archive_public`, the role for a public site, can read the copy and nothing else.
 
-There is no page to approve on yet. As `archive_owner`:
+### An approval page
+
+The `handover` service lets a page of your own, such as a private blog, show the chats and pass on your decision.
+The page gets no database login. It joins the Docker network `query-archive-handover` and sends
+`Authorization: Bearer <HANDOVER_TOKEN>` to `http://query-archive-handover:8000`:
+
+| Request | What it does |
+|---|---|
+| `GET /chats` | `chats`: every checked chat without a credential, with its digest, state, reasons and decision, and without system and tool messages. `waiting`: ids of chats that changed and are not checked yet |
+| `POST /chats/<id>/approve` | `{"digest": "...", "override": false}`. 409 with the reason when the chat changed, is held back without the override, or is not up for approval |
+| `POST /chats/<id>/withdraw` | unpublish, or keep private |
+
+- A chat in neither list must be removed from the page: it may hold a credential, or is not to be published.
+- Send the digest of the text that was on the screen, and only when the owner presses the button, never from a job.
+- Whoever has the token can approve. Keep it, and the network, to that one page.
+
+Without a page, as `archive_owner`:
 
     select conversation_id, state, reasons, decision from review order by 1;
     select publish_approve(<id>, conversation_digest(<id>));        -- add ", true" to override a hold
