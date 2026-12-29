@@ -14,7 +14,11 @@ services:
 
   tests:
     build: {context: ., target: test}
-    environment: {TEST_DATABASE_URL: "postgresql://archive_owner:test@db:5432/archive"}
+    environment: {TEST_DATABASE_URL: "postgresql://archive_owner:test@db:5432/archive", TEMP: /work}  # pytest reads TEMP, SQLite does not
+    # Read-only like the real containers, so code that needs a temporary file fails here too.
+    read_only: true
+    tmpfs: [/work]
+    command: ["sh", "-c", "ruff check --no-cache . && pytest -q -p no:cacheprovider --basetemp /work/pytest"]
     networks: [test]
     depends_on:
       db: {condition: service_healthy}
