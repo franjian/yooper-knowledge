@@ -31,6 +31,7 @@ services:
       OWNER_DATABASE_URL: postgresql://archive_owner:${DB_OWNER_PASSWORD:?}@db:5432/archive
       INGEST_PASSWORD: ${DB_INGEST_PASSWORD:?}
       FILTER_PASSWORD: ${DB_FILTER_PASSWORD:?}
+      APP_PASSWORD: ${DB_APP_PASSWORD:?}
     networks: [db]
     depends_on:
       db: {condition: service_healthy}
@@ -108,12 +109,47 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
+  # Hands checked chats to an approval page and passes on the owner's decision. Only that page joins its network.
+  handover:
+    image: query-archive:local
+    container_name: query-archive-handover
+    command: ["uvicorn", "archive.handover:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    restart: unless-stopped
+    user: "${ARCHIVE_UID:-1000}:${ARCHIVE_GID:-1000}"
+    volumes:
+      - type: bind
+        source: ${VAULT_FP_DIR:-${HOME:?}/.cache/homelab-vault}
+        target: /run/vault-fp
+        read_only: true
+        bind: {create_host_path: false}
+    environment:
+      SECRET_GUARD_FP: /run/vault-fp/fingerprints.json
+      DATABASE_URL: postgresql://archive_app:${DB_APP_PASSWORD:?}@db:5432/archive
+      HANDOVER_TOKEN: ${HANDOVER_TOKEN:?}
+    networks: [db, handover]
+    mem_limit: 256m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
 networks:
   db:
     internal: true
   # LiteLLM joins this one as an external network, so this stack must be up before LiteLLM starts.
   ingest:
     name: query-archive-ingest
+    internal: true
+  # The approval page joins this one.
+  handover:
+    name: query-archive-handover
     internal: true
 
 volumes:
