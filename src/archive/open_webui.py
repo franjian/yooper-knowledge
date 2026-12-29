@@ -1,0 +1,123 @@
+"""Import one account's Open WebUI chats from a snapshot (snapshot.py). Running it again adds only what is new."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import sqlite3
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import psycopg
+
+from archive import mask
+from archive.store import Message, clean_role, clean_text, save
+
+ENGINE = "open-webui"
+STILL_WRITING = timedelta(hours=1)
+
+log = logging.getLogger("archive.open_webui")
+
+# Thinking and tool output, which Open WebUI folds into the answer's text.
+_FOLDED = re.compile(r'<details\s+type="(?:reasoning|tool_calls|code_interpreter)"[^>]*>.*?</details>\s*', re.S)
+
+
+def messages(chat: dict[str, Any], now: datetime) -> list[Message]:
+    """Every question and answer in a chat, oldest first, edited and regenerated ones included."""
+    found = ((chat.get("history") or {}).get("messages") or {}).values()
+    out = []
+    for m in sorted(found, key=lambda m: m.get("timestamp") or 0):
+        role = clean_role(str(m.get("role") or "user"))
+        when = datetime.fromtimestamp(m.get("timestamp") or 0, UTC)
+        if role == "assistant" and not m.get("done") and now - when < STILL_WRITING:
+            continue  # half an answer would be stored next to the whole one; the next run takes it
+        text = _text(m, role)
+        if not text:
+            continue
+        usage = m.get("usage") or {}
+        out.append(Message(
+            role=role,
+            text=text,
+            created_at=when,
+            model=mask.mask(str(m.get("model") or "")) or None,
+            tokens=usage.get("completion_tokens") or usage.get("output_tokens"),
+        ))
+    return out
+
+
+def _text(m: dict[str, Any], role: str) -> str:
+    content = m.get("content") or ""
+    if isinstance(content, list):
+        content = "\n".join(p.get("text") or "" for p in content if isinstance(p, dict))
+    if role == "assistant":
+        content = _FOLDED.sub("", content)
+    # Attachments by kind and name, never the bytes.
+    files = [f"[{f.get('type') or 'file'}{': ' + f['name'] if f.get('name') else ''}]" for f in m.get("files") or []]
+    return clean_text("\n".join([content.strip(), *files])).strip()
+
+
+def run(snapshot: Path, user_id: str, conn: psycopg.Connection) -> int:
+    """Store the account's chats, one transaction each. Returns how many failed."""
+    source = sqlite3.connect(f"{snapshot.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        if not source.execute("SELECT 1 FROM user WHERE id = ?", (user_id,)).fetchone():
+            raise SystemExit("OPEN_WEBUI_USER_ID is not an account in this Open WebUI")
+        chats = source.execute("SELECT id, title, chat FROM chat WHERE user_id = ? ORDER BY id", (user_id,)).fetchall()
+        others = source.execute("SELECT count(*) FROM chat WHERE user_id <> ?", (user_id,)).fetchone()[0]
+    finally:
+        source.close()
+
+    def archived() -> int:
+        return conn.execute("SELECT count(*) FROM conversation WHERE engine = %s", (ENGINE,)).fetchone()[0]
+
+    before, added, empty, failed = archived(), 0, 0, 0
+    now = datetime.now(UTC)
+    for chat_id, title, raw in chats:
+        try:
+            found = messages(json.loads(raw), now)
+            if not found:
+                empty += 1
+                continue
+            with conn.transaction():
+                added += save(
+                    conn,
+                    engine=ENGINE,
+                    source_id=chat_id,
+                    source=ENGINE,
+                    model=next((m.model for m in reversed(found) if m.model), None),
+                    title=title,
+                    messages=found,
+                    started_at=found[0].created_at,
+                    last_at=found[-1].created_at,
+                )[1]
+        except psycopg.OperationalError:
+            raise
+        except psycopg.Error as exc:  # its text quotes the row, so log only the code
+            failed += 1
+            log.error("chat %s refused: %s", chat_id, exc.sqlstate)
+        except (ValueError, TypeError, AttributeError, KeyError) as exc:
+            failed += 1
+            log.error("chat %s unreadable: %s", chat_id, type(exc).__name__)
+    after = archived()
+    log.info("%d chats: %d new, %d new messages, %d without text, %d failed; %d archived in all; "
+             "%d chats of other accounts left out", len(chats), after - before, added, empty, failed, after, others)
+    return failed
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    try:
+        with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, connect_timeout=5) as conn:
+            return 1 if run(Path(sys.argv[1]), os.environ["OPEN_WEBUI_USER_ID"], conn) else 0
+    except psycopg.OperationalError as exc:
+        log.error("database unavailable: %s", exc.sqlstate or type(exc).__name__)
+    except mask.Unavailable as exc:
+        log.error("nothing stored: %s", exc)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
