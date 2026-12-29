@@ -1,0 +1,79 @@
+# AI query archive: LiteLLM -> receiver -> Postgres. Nothing here publishes a port.
+name: query-archive
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg16
+    container_name: query-archive-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: archive_owner
+      POSTGRES_DB: archive
+      POSTGRES_PASSWORD: ${DB_OWNER_PASSWORD:?}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    networks: [db]
+    mem_limit: 768m
+    healthcheck:
+      # -h: the image's first start runs a socket-only server that must not count as ready.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "archive_owner", "-d", "archive"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  migrate:
+    build: {context: ., target: app}
+    image: query-archive:local
+    container_name: query-archive-migrate
+    command: ["python", "-m", "archive.migrate"]
+    restart: "no"
+    environment:
+      OWNER_DATABASE_URL: postgresql://archive_owner:${DB_OWNER_PASSWORD:?}@db:5432/archive
+      INGEST_PASSWORD: ${DB_INGEST_PASSWORD:?}
+    networks: [db]
+    depends_on:
+      db: {condition: service_healthy}
+
+  receiver:
+    image: query-archive:local
+    container_name: query-archive-receiver
+    restart: unless-stopped
+    # The vault fingerprint cache is readable only by its owner. Not root.
+    user: "${ARCHIVE_UID:-1000}:${ARCHIVE_GID:-1000}"
+    volumes:
+      # The directory, never the file: the vault replaces the file, and a file mount would keep the old one.
+      - type: bind
+        source: ${VAULT_FP_DIR:-${HOME:?}/.cache/homelab-vault}
+        target: /run/vault-fp
+        read_only: true
+        bind: {create_host_path: false}  # refuse to start rather than mount an empty directory
+    environment:
+      SECRET_GUARD_FP: /run/vault-fp/fingerprints.json
+      DATABASE_URL: postgresql://archive_ingest:${DB_INGEST_PASSWORD:?}@db:5432/archive
+      # LiteLLM key aliases to leave out, such as health checks and other automated callers.
+      SKIP_SOURCES: ${SKIP_SOURCES?set SKIP_SOURCES in .env, it may be empty}
+    networks: [db, ingest]
+    mem_limit: 384m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:4318/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+networks:
+  db:
+    internal: true
+  # LiteLLM joins this one as an external network, so this stack must be up before LiteLLM starts.
+  ingest:
+    name: query-archive-ingest
+    internal: true
+
+volumes:
+  db-data:
+    name: query-archive-db

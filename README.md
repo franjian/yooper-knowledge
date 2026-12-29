@@ -1,0 +1,52 @@
+# query-archive
+
+Keeps every question you ask an AI engine, and the answers, in one Postgres database you run yourself.
+It listens to a [LiteLLM](https://github.com/BerriAI/litellm) gateway. Importers for other sources, search
+and web pages are planned.
+
+Run it on a private network: the database holds whatever people typed.
+
+    LiteLLM --OTLP/HTTP--> receiver --> Postgres (pgvector)
+
+- `src/archive/otlp.py` reads LiteLLM's spans; `store.py` writes conversations without doubles;
+  `receiver.py` is the endpoint; `migrations/` is the schema.
+- The receiver has no published port. LiteLLM reaches it on the Docker network `query-archive-ingest`,
+  which this stack creates, so **start this stack before LiteLLM** on a new host.
+- If the receiver is down, LiteLLM drops those calls and keeps answering.
+- `mask.py` replaces known secrets and well-known token formats with `[secret: <label>]` before a message is
+  stored. `store.save()` calls it, so every importer is covered. It finds a value as written or inside JSON,
+  not one that was encoded (base64, URL).
+- Known secrets come from a fingerprint file, `fingerprints.json` in `VAULT_FP_DIR` (default
+  `~/.cache/homelab-vault`), which a password manager's export job writes. It holds keyed BLAKE2b hashes,
+  never the values: `write_fingerprints()` in `tests/conftest.py` shows the format.
+- If that file is missing or unusable, nothing is stored: the receiver answers 503 and turns unhealthy, and
+  LiteLLM retries for a while before it drops the calls. A file older than 24 hours still masks, but the
+  receiver turns unhealthy.
+- `SKIP_SOURCES` in `.env` lists the LiteLLM key aliases to leave out, separated by commas; `*` matches
+  anything. It must be set, even if empty, so that a lost setting stops the receiver.
+- A client that sends a session id but only its newest message, not the whole history, loses an exact
+  repeat of an earlier message in that session.
+
+## Run
+
+Write `.env` with the names in `.env.tmpl`. The `{{vault:...}}` placeholders are filled in by the author's
+own tool; put your values there instead. Then:
+
+    docker compose up -d --build
+
+## Test
+
+    docker compose -f docker-compose.test.yml run --rm --build tests
+    docker compose -f docker-compose.test.yml down
+
+## Check it
+
+    docker logs --since 10m query-archive-receiver
+    docker exec query-archive-db psql -U archive_owner -d archive -c \
+      "select source, status, count(*), max(received_at) from call group by 1, 2 order by 4 desc"
+
+`arrived without messages` in the log means LiteLLM is redacting again (`turn_off_message_logging`).
+
+## License
+
+[MIT](LICENSE)
