@@ -41,7 +41,8 @@ def fingerprints(tmp_path, monkeypatch) -> Path:
 
 @pytest.fixture(scope="session", autouse=True)
 def schema():
-    assert migrate.run(OWNER, "test") == ["001_init.sql"]
+    passwords = {"archive_ingest": "test", "archive_filter": "test"}
+    assert migrate.run(OWNER, passwords) == ["001_init.sql", "002_publish.sql"]
     os.environ["DATABASE_URL"] = INGEST
     os.environ["SKIP_SOURCES"] = "bot-*, health-check,"
 
@@ -50,7 +51,7 @@ def schema():
 def db():
     """The owner's view, emptied first."""
     with psycopg.connect(OWNER, autocommit=True) as conn:
-        conn.execute("TRUNCATE conversation CASCADE")
+        conn.execute("TRUNCATE conversation, never_publish CASCADE")
         yield conn
 
 

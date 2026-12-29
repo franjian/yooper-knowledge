@@ -30,6 +30,7 @@ services:
     environment:
       OWNER_DATABASE_URL: postgresql://archive_owner:${DB_OWNER_PASSWORD:?}@db:5432/archive
       INGEST_PASSWORD: ${DB_INGEST_PASSWORD:?}
+      FILTER_PASSWORD: ${DB_FILTER_PASSWORD:?}
     networks: [db]
     depends_on:
       db: {condition: service_healthy}
@@ -82,6 +83,27 @@ services:
       DATABASE_URL: postgresql://archive_ingest:${DB_INGEST_PASSWORD:?}@db:5432/archive
     networks: [db]
     mem_limit: 512m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Sorts chats for publishing: bin/review-chats.sh. Its only network has no way out, so chat text stays here.
+  review:
+    image: query-archive:local
+    profiles: [review]
+    user: "${ARCHIVE_UID:-1000}:${ARCHIVE_GID:-1000}"
+    volumes:
+      - type: bind
+        source: ${VAULT_FP_DIR:-${HOME:?}/.cache/homelab-vault}
+        target: /run/vault-fp
+        read_only: true
+        bind: {create_host_path: false}
+    environment:
+      SECRET_GUARD_FP: /run/vault-fp/fingerprints.json
+      DATABASE_URL: postgresql://archive_filter:${DB_FILTER_PASSWORD:?}@db:5432/archive
+      PRIVATE_WORDS: ${PRIVATE_WORDS?set PRIVATE_WORDS in .env, it may be empty}
+    networks: [db]
+    mem_limit: 256m
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
