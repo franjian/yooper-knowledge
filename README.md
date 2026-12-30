@@ -2,14 +2,16 @@
 
 Keeps every question you ask an AI engine, and the answers, in one Postgres database you run yourself.
 It listens to a [LiteLLM](https://github.com/BerriAI/litellm) gateway and imports
-[Open WebUI](https://github.com/open-webui/open-webui) chats. More importers, search and web pages are planned.
+[Open WebUI](https://github.com/open-webui/open-webui) chats and ChatGPT's data export. More importers, search and
+web pages are planned.
 
 Run it on a private network: the database holds whatever people typed.
 
     LiteLLM --OTLP/HTTP--> receiver --> Postgres (pgvector)
 
 - `src/archive/otlp.py` reads LiteLLM's spans; `store.py` writes conversations without doubles;
-  `receiver.py` is the endpoint; `open_webui.py` is the importer; `review.py` is the publish filter;
+  `receiver.py` is the endpoint; `open_webui.py` and
+  `exports.py` are the importers; `review.py` is the publish filter;
   `handover.py` serves an approval page;
   `migrations/` is the schema.
 - The receiver has no published port. LiteLLM reaches it on the Docker network `query-archive-ingest`,
@@ -49,6 +51,24 @@ and a user who can read the file; as root, set `HOME` or `VAULT_FP_DIR` so the f
   calls and tool output are not. A second run adds only what is new.
 - If Open WebUI also goes through LiteLLM, add its key alias to `SKIP_SOURCES`, or each chat is stored twice.
   Chats Open WebUI never saves (temporary ones), or that are deleted before the next run, are then not archived.
+
+## Import a data export
+
+Ask ChatGPT for your data (Settings, Data controls, Export data) and put the zip it sends in `exports/inbox`:
+
+    bin/import-exports.sh --count    # how many chats, from when to when; stores nothing
+    bin/import-exports.sh            # import, then keep the zip read-only in exports/raw
+
+- Git and the image build ignore `exports/`. The zip is read in place and never unpacked, and nothing in it is
+  used as a path.
+- Of each chat the branch ChatGPT shows is kept, in order and with its own dates. Thinking, tool calls, tool output,
+  custom instructions and hidden messages are not. Pictures and attachments are kept by name only.
+- Importing the same or a newer export adds only what is new. To read a kept zip again, name it:
+  `bin/import-exports.sh exports/raw/<file>.zip`.
+- `mask.py` knows the secrets of today. An old chat can hold an old password, so read the filter's `credential`
+  reasons after an import.
+- To add a service, write a module like `chatgpt.py`, with `ENGINE`, `files()` and `chat()`, and list it in `PARSERS`
+  in `exports.py`. If the chats are your own, add its engine to `ENGINES` in `review.py`.
 
 ## Choose what may be published
 

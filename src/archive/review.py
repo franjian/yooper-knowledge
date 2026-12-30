@@ -21,7 +21,7 @@ import psycopg
 
 from archive import mask
 
-ENGINES = ["open-webui"]  # only the owner's own chats; a gateway's calls include automated callers
+ENGINES = ["open-webui", "chatgpt"]  # only the owner's own chats; a gateway's calls include automated callers
 CHUNK, OVERLAP = 5000, 400  # characters; must fit the model's context with the question
 HOLD, DOUBT = 0.5, 0.15  # the model's probability of "yes"
 KINDS = ("work", "people", "address", "network")
