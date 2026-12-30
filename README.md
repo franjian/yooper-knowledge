@@ -2,15 +2,15 @@
 
 Keeps every question you ask an AI engine, and the answers, in one Postgres database you run yourself.
 It listens to a [LiteLLM](https://github.com/BerriAI/litellm) gateway and imports
-[Open WebUI](https://github.com/open-webui/open-webui) chats and ChatGPT's data export. More importers, search and
-web pages are planned.
+[Open WebUI](https://github.com/open-webui/open-webui) chats, Claude Code sessions and ChatGPT's data export. More
+importers, search and web pages are planned.
 
 Run it on a private network: the database holds whatever people typed.
 
     LiteLLM --OTLP/HTTP--> receiver --> Postgres (pgvector)
 
 - `src/archive/otlp.py` reads LiteLLM's spans; `store.py` writes conversations without doubles;
-  `receiver.py` is the endpoint; `open_webui.py` and
+  `receiver.py` is the endpoint; `open_webui.py`, `claude_code.py` and
   `exports.py` are the importers; `review.py` is the publish filter;
   `handover.py` serves an approval page;
   `migrations/` is the schema.
@@ -52,6 +52,25 @@ and a user who can read the file; as root, set `HOME` or `VAULT_FP_DIR` so the f
 - If Open WebUI also goes through LiteLLM, add its key alias to `SKIP_SOURCES`, or each chat is stored twice.
   Chats Open WebUI never saves (temporary ones), or that are deleted before the next run, are then not archived.
 
+## Import Claude Code sessions
+
+    python3 -I src/archive/claude_code_filter.py --count                        # only counts; stores nothing
+    python3 -I src/archive/claude_code_filter.py | bin/import-claude-code.sh laptop
+
+- Claude Code's transcripts (`~/.claude/projects`) hold every tool's output. `claude_code_filter.py` runs on the machine
+  that has them and prints only what a person typed and Claude's text answers, with their dates, model and title. Tool
+  calls and output, thinking, reminders, summaries, subagents and messages from other sessions stay there.
+- For another machine, copy that one file there (it needs Python 3.9 and nothing else) and run it over SSH. It takes no
+  input, so give the key `restrict,command="python3 -I /path/to/claude_code_filter.py"` in `authorized_keys`: then the key
+  can do nothing else.
+- Sessions nobody typed in, such as `claude -p` jobs, are counted and left out. So is the prompt that `claude --bg` was
+  started with, and text Claude Code marks as not typed.
+- What a person pasted is kept, and an answer can quote a tool's output. `mask.py` covers both.
+- A second run adds only what is new. A forked session repeats earlier messages: they are stored once.
+- Claude Code deletes transcripts after 30 days unless `cleanupPeriodDays` in its settings says otherwise, so run this more
+  often than that.
+- If Claude Code also goes through LiteLLM, add its key alias to `SKIP_SOURCES`, or each session is stored twice.
+
 ## Import a data export
 
 Ask ChatGPT for your data (Settings, Data controls, Export data) and put the zip it sends in `exports/inbox`:
@@ -82,6 +101,8 @@ approval* and *held back*, and a chat is copied into the separate `published` sc
   numbers, street addresses and the names in `PRIVATE_WORDS` (`kind:word`, separated by commas; the kinds are
   `work`, `people`, `address` and `network`). A chat model on the same machine (llama.cpp's server, port
   `LOCAL_MODEL_PORT`, default 8080) judges the rest. If it is unsure or does not answer, the chat is held back.
+- `REVIEW_SKIP_SOURCES` in `.env` lists sources (the names given to `import-claude-code.sh`) whose chats are never sorted, so they
+  never reach an approval page. It must be set, even if empty.
 - The filter's container has no way out to the internet, so chat text cannot leave the machine.
 - A held chat can be approved with an override, except one that may hold a credential.
 - A chat that changes after it was approved leaves the copy at once and waits again.

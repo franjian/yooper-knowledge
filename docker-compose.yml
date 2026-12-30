@@ -104,6 +104,8 @@ services:
       SECRET_GUARD_FP: /run/vault-fp/fingerprints.json
       DATABASE_URL: postgresql://archive_filter:${DB_FILTER_PASSWORD:?}@db:5432/archive
       PRIVATE_WORDS: ${PRIVATE_WORDS?set PRIVATE_WORDS in .env, it may be empty}
+      # Sources whose chats never go to the approval page, such as a machine used for work.
+      REVIEW_SKIP_SOURCES: ${REVIEW_SKIP_SOURCES?set REVIEW_SKIP_SOURCES in .env, it may be empty}
     networks: [db]
     mem_limit: 256m
     read_only: true
