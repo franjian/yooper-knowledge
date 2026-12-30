@@ -66,7 +66,8 @@ approval* and *held back*, and a chat is copied into the separate `published` sc
 - A held chat can be approved with an override, except one that may hold a credential.
 - A chat that changes after it was approved leaves the copy at once and waits again.
 - Rows in `never_publish` (engine, source id) keep a chat out altogether.
-- `archive_public`, the role for a public site, can read the copy and nothing else.
+- `archive_public`, the role for a public site, can read the copy and nothing else. `bin/published-chats.sh` uses
+  it to print the approved chats as JSON for a site builder. A withdrawn chat is missing from the next print.
 
 ### An approval page
 

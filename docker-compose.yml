@@ -32,6 +32,7 @@ services:
       INGEST_PASSWORD: ${DB_INGEST_PASSWORD:?}
       FILTER_PASSWORD: ${DB_FILTER_PASSWORD:?}
       APP_PASSWORD: ${DB_APP_PASSWORD:?}
+      PUBLIC_PASSWORD: ${DB_PUBLIC_PASSWORD:?}
     networks: [db]
     depends_on:
       db: {condition: service_healthy}
@@ -103,6 +104,20 @@ services:
       SECRET_GUARD_FP: /run/vault-fp/fingerprints.json
       DATABASE_URL: postgresql://archive_filter:${DB_FILTER_PASSWORD:?}@db:5432/archive
       PRIVATE_WORDS: ${PRIVATE_WORDS?set PRIVATE_WORDS in .env, it may be empty}
+    networks: [db]
+    mem_limit: 256m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Prints the approved chats for a site builder: bin/published-chats.sh. Its login reads the published copy only.
+  published:
+    image: query-archive:local
+    profiles: [published]
+    command: ["python", "-m", "archive.published"]
+    user: "${ARCHIVE_UID:-1000}:${ARCHIVE_GID:-1000}"
+    environment:
+      DATABASE_URL: postgresql://archive_public:${DB_PUBLIC_PASSWORD:?}@db:5432/archive
     networks: [db]
     mem_limit: 256m
     read_only: true

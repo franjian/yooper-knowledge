@@ -1,6 +1,9 @@
 """Made-up chats only. The model is a small fake server, so these tests cover the rules around it, not its judgement."""
 import json
 import math
+import os
+import subprocess
+import sys
 import threading
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -10,6 +13,7 @@ import pytest
 from conftest import INGEST, OWNER, write_fingerprints
 
 from archive import review
+from archive.published import chats
 from archive.store import Message, save
 
 FILTER = OWNER.replace("//archive_owner:test@", "//archive_filter:test@")
@@ -360,3 +364,41 @@ def test_the_filter_and_the_importers_cannot_publish(db):
     refused(db, "archive_filter", "UPDATE review SET decision = 'approved'")
     refused(db, "archive_app", "INSERT INTO published.message VALUES (1, 1, 'user', 'x', now())")
     refused(db, "archive_app", "UPDATE review SET state = 'ready'")
+
+
+# --- the copy, as a site builder reads it
+
+PUBLIC = OWNER.replace("//archive_owner:test@", "//archive_public:test@")
+
+
+def read():
+    with psycopg.connect(PUBLIC) as conn:
+        return chats(conn)
+
+
+def test_nothing_is_there_before_an_approval(db, model):
+    add(PLAIN)
+    check(model)
+    assert read() == []
+
+
+def test_an_approved_chat_is_there_until_it_is_withdrawn(db, model):
+    chat = add(PLAIN)
+    check(model)
+    approve(db, chat)
+    (found,) = read()
+    assert found["title"] == "A title"
+    assert [m["role"] for m in found["messages"]] == ["user", "assistant"]
+    assert set(found) == {"title", "started_at", "messages"}  # no ids of the archive
+    db.execute("SELECT publish_withdraw(%s)", (chat,))
+    assert read() == []
+
+
+def test_the_command_prints_one_line_of_json(db, model):
+    chat = add(PLAIN)
+    check(model)
+    approve(db, chat)
+    out = subprocess.run([sys.executable, "-m", "archive.published"], env={**os.environ, "DATABASE_URL": PUBLIC},
+                         capture_output=True, text=True, check=True).stdout
+    assert out.count("\n") == 1
+    assert len(json.loads(out)["chats"]) == 1
