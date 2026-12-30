@@ -109,6 +109,56 @@ def test_unchecked_other_and_never_published_chats_are_not_handed_over(db, model
     assert listed(page) == ({}, [])
 
 
+def search(page, words, **more):
+    reply = page.post("/search", json={"words": words, **more})
+    assert reply.status_code == 200
+    return reply.json()["chats"]
+
+
+def test_search_finds_other_forms_of_a_word_and_the_title(db, model, page):  # noqa: F811
+    chat = add(["When should I plant tomatoes?", "After the last frost."])
+    other = add(["Do cats dream?", "Yes."], source_id="c2")
+    check(model)
+    assert search(page, "planting tomato") == [chat]
+    assert search(page, "dreams") == [other]
+    assert search(page, "title") == [other, chat] or search(page, "title") == [chat, other]
+    assert search(page, "tomato or cat") and set(search(page, "tomato or cat")) == {chat, other}
+    assert search(page, '"last frost" -cats') == [chat]
+    assert search(page, "zebra") == search(page, "the") == search(page, "' ; --") == []
+
+
+def test_search_filters(db, model, page):  # noqa: F811
+    chat = add(["When should I plant tomatoes?", "After the last frost."])
+    check(model)
+    year = T0.year
+    assert search(page, "frost", questions=True) == search(page, "title", questions=True) == []
+    assert search(page, "tomatoes", questions=True, engine="open-webui", year=year) == [chat]
+    assert search(page, "tomatoes", engine="chatgpt") == search(page, "tomatoes", year=year - 1) == []
+    assert page.post("/search", json={"words": "x"}).json()["engines"] == ["open-webui"]
+    assert page.post("/search", json={"words": ""}).status_code == 422
+
+
+def test_search_never_names_a_chat_that_is_not_handed_over(db, model, page):  # noqa: F811
+    add(["my password is hunter2!"])
+    add(["my tomatoes, unchecked"], engine="litellm")
+    check(model)
+    assert search(page, "password") == search(page, "tomatoes") == []
+    chat = add(PLAIN, source_id="c2")
+    check(model)
+    word = PLAIN[0].split()[-1].strip("?.")
+    assert search(page, word) == [chat]
+    db.execute("INSERT INTO never_publish VALUES ('open-webui', 'c2')")
+    assert search(page, word) == []
+
+
+def test_search_does_not_look_in_hidden_messages(db, model, page):  # noqa: F811
+    with psycopg.connect(INGEST, autocommit=True) as conn:
+        save(conn, engine="open-webui", source_id="s", source="", model=None, started_at=T0, last_at=T0,
+             messages=[Message("system", "Be a pirate.", T0), Message("user", "Hi", T0)])
+    check(model)
+    assert search(page, "pirate") == []
+
+
 def test_withdraw(db, model, page):  # noqa: F811
     chat = add(PLAIN)
     check(model)
@@ -125,6 +175,7 @@ def test_nothing_without_the_token(db, model, page, header):  # noqa: F811
     check(model)
     stranger = TestClient(page.app, headers=header)
     assert stranger.get("/chats").status_code == 401
+    assert stranger.post("/search", json={"words": "x"}).status_code == 401
     assert approve(stranger, chat, verdict_digest(db, chat)).status_code == 401
     assert stranger.post(f"/chats/{chat}/withdraw").status_code == 401
     assert published(db) == []
