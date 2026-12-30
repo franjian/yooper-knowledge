@@ -22,6 +22,7 @@ class Message:
     created_at: datetime
     model: str | None = None
     tokens: int | None = None
+    source_id: str | None = None  # the source's own id, only if no two messages anywhere share one
 
 
 def clean_role(role: str) -> str:
@@ -92,6 +93,7 @@ def save(
     """Store a conversation, masked. Returns its id and how many messages were new.
 
     The title is only set on a new conversation, so one changed in the archive stays changed.
+    A message whose source_id is already stored, in any conversation, is not stored again.
     Raises mask.Unavailable, before anything is written, when secrets cannot be recognised.
     """
     source_id, messages = mask(source_id), masked(messages)
@@ -108,8 +110,8 @@ def save(
     new = 0
     for m, digest in zip(messages, hashes(messages), strict=True):
         new += conn.execute(
-            """INSERT INTO message (conversation_id, hash, role, text, model, created_at, tokens)
-               VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (conversation_id, hash) DO NOTHING""",
-            (conversation_id, digest, m.role, m.text, m.model, m.created_at, m.tokens),
+            """INSERT INTO message (conversation_id, hash, role, text, model, created_at, tokens, source_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+            (conversation_id, digest, m.role, m.text, m.model, m.created_at, m.tokens, m.source_id),
         ).rowcount
     return conversation_id, new

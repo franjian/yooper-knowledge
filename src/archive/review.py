@@ -13,7 +13,7 @@ import re
 import sys
 import urllib.request
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from ipaddress import ip_address
 
@@ -21,7 +21,7 @@ import psycopg
 
 from archive import mask
 
-ENGINES = ["open-webui", "chatgpt"]  # only the owner's own chats; a gateway's calls include automated callers
+ENGINES = ["open-webui", "chatgpt", "claude-code"]  # only the owner's own chats, not a gateway's calls
 CHUNK, OVERLAP = 5000, 400  # characters; must fit the model's context with the question
 HOLD, DOUBT = 0.5, 0.15  # the model's probability of "yes"
 KINDS = ("work", "people", "address", "network")
@@ -206,18 +206,22 @@ def judge(title: str, texts: list[str], words: dict[str, re.Pattern[str]], model
     return Verdict(tuple(reasons))
 
 
-def run(conn: psycopg.Connection, words: dict[str, re.Pattern[str]], model: Model, everything: bool = False) -> int:
-    """Check every chat that is new, changed or was not fully checked. Returns how many are left unchecked."""
+def run(conn: psycopg.Connection, words: dict[str, re.Pattern[str]], model: Model, everything: bool = False,
+        skip: Sequence[str] = ()) -> int:
+    """Check every chat that is new, changed or was not fully checked, except those from the sources in skip.
+
+    Returns how many are left unchecked.
+    """
     # Two runs would overwrite each other's verdicts, perhaps with those of older rules. Held until conn closes.
     if not conn.execute("SELECT pg_try_advisory_lock(727402)").fetchone()[0]:
         raise SystemExit("another review is still running")
     todo = [r[0] for r in conn.execute(
         """SELECT c.id FROM conversation c LEFT JOIN review r ON r.conversation_id = c.id
-           WHERE c.engine = ANY(%s)
+           WHERE c.engine = ANY(%s) AND c.source <> ALL(%s)
              AND NOT EXISTS (SELECT 1 FROM never_publish n WHERE (n.engine, n.source_id) = (c.engine, c.source_id))
              AND (%s OR r.digest IS DISTINCT FROM conversation_digest(c.id)
                   OR EXISTS (SELECT 1 FROM unnest(r.reasons) reason WHERE starts_with(reason, %s)))
-           ORDER BY c.id""", (ENGINES, everything, UNCHECKED))]
+           ORDER BY c.id""", (ENGINES, list(skip), everything, UNCHECKED))]
     unchecked = 0
     for chat in todo:
         # One statement, so the digest belongs to exactly this text.
@@ -244,9 +248,11 @@ def run(conn: psycopg.Connection, words: dict[str, re.Pattern[str]], model: Mode
 def main() -> int:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(levelname)s %(name)s %(message)s")
     words = private_words(os.environ["PRIVATE_WORDS"])
+    skip = [name.strip() for name in os.environ["REVIEW_SKIP_SOURCES"].split(",") if name.strip()]
     try:
         with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, connect_timeout=5) as conn:
-            return 1 if run(conn, words, Model(os.environ["LOCAL_MODEL_URL"]), "--all" in sys.argv[1:]) else 0
+            model = Model(os.environ["LOCAL_MODEL_URL"])
+            return 1 if run(conn, words, model, "--all" in sys.argv[1:], skip) else 0
     except psycopg.OperationalError as exc:
         log.error("database unavailable: %s", exc.sqlstate or type(exc).__name__)
     except mask.Unavailable as exc:

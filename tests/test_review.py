@@ -55,17 +55,17 @@ def model():
     server.shutdown()
 
 
-def add(texts, source_id="c1", engine="open-webui", title="A title"):
+def add(texts, source_id="c1", engine="open-webui", title="A title", source=None):
     """Through the importers' own role, as in real life."""
     messages = [Message("assistant" if n % 2 else "user", t, T0 + timedelta(minutes=n)) for n, t in enumerate(texts)]
     with psycopg.connect(INGEST, autocommit=True) as conn, conn.transaction():
-        return save(conn, engine=engine, source_id=source_id, source=engine, model=None, title=title,
+        return save(conn, engine=engine, source_id=source_id, source=source or engine, model=None, title=title,
                     messages=messages, started_at=T0, last_at=messages[-1].created_at)[0]
 
 
-def check(model, everything=False):
+def check(model, everything=False, skip=()):
     with psycopg.connect(FILTER, autocommit=True) as conn:
-        return review.run(conn, WORDS, model, everything)
+        return review.run(conn, WORDS, model, everything, skip)
 
 
 def verdict(db, chat):
@@ -209,6 +209,15 @@ def test_only_the_owners_chats_are_sorted_and_each_version_once(db, model):
     check(model, everything=True)
     assert len(model.asked) == 2 * asked
     assert verdict(db, mine)[0] == "ready"
+
+
+def test_a_source_can_be_kept_out_altogether(db, model):
+    mine = add(PLAIN, source_id="1", engine="claude-code", source="home")
+    work = add(PLAIN, source_id="2", engine="claude-code", source="office")
+    check(model, skip=["office"])
+    check(model, everything=True, skip=["office"])
+    assert verdict(db, mine)[0] == "ready"
+    assert verdict(db, work) is None
 
 
 def test_two_runs_cannot_overlap(db, model):
