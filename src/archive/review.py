@@ -188,16 +188,21 @@ def judge(title: str, texts: list[str], words: dict[str, re.Pattern[str]], model
     if found := secrets(text):
         return Verdict(tuple(found), secret=True)
     reasons = shapes(text, words)
+    sure = {kind: 0.0 for kind in QUESTIONS if not any(r.startswith(kind) for r in reasons)}
+    failed = None
     try:
-        for kind, question in QUESTIONS.items():
-            if any(r.startswith(kind) for r in reasons):
-                continue
-            sure = max(model.probability(question, chunk) for chunk in chunks(text))
-            log.debug("%s %.2f", kind, sure)
-            if sure >= DOUBT:
-                reasons.append(f"{kind}: the model {'found something' if sure >= HOLD else 'is not sure'}")
+        # Every question about one piece before the next piece: the model then reads each piece only once.
+        for chunk in chunks(text):
+            for kind in sure:
+                if sure[kind] < HOLD:  # a clear yes stays one
+                    sure[kind] = max(sure[kind], model.probability(QUESTIONS[kind], chunk))
     except ModelError as exc:
-        reasons.append(f"{UNCHECKED}the local model failed ({exc})")
+        failed = f"{UNCHECKED}the local model failed ({exc})"
+    log.debug("%s", sure)
+    reasons += [f"{kind}: the model {'found something' if p >= HOLD else 'is not sure'}"
+                for kind, p in sure.items() if p >= DOUBT]
+    if failed:
+        reasons.append(failed)
     return Verdict(tuple(reasons))
 
 
