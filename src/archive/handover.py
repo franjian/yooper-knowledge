@@ -1,4 +1,4 @@
-"""What an approval page may see, and the two things it may do.
+"""What an approval page may see and search, and the two things it may do.
 
 This service holds the login that can read every chat, so the page (a blog, for example) never needs it.
 It hands over checked chats that hold no credential, and passes on the owner's yes or no. It decides nothing.
@@ -28,6 +28,13 @@ if len(TOKEN) < 20:
 class Approval(BaseModel):
     digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]  # the version that was on the screen
     override: bool = False  # the owner's second confirmation, for a chat that is held back
+
+
+class Search(BaseModel):
+    words: Annotated[str, Field(min_length=1, max_length=200)]  # as in a web search: "a phrase", or, -without
+    questions: bool = False  # look only in what the owner wrote
+    engine: Annotated[str, Field(max_length=50)] | None = None
+    year: Annotated[int, Field(ge=2000, le=2100)] | None = None
 
 
 def authorized(authorization: Annotated[str, Header()] = "") -> None:
@@ -78,6 +85,30 @@ def chats() -> dict:
     with connect() as conn:
         found, waiting = offered(conn)
     return {"chats": found, "waiting": waiting}
+
+
+@app.post("/search", dependencies=[Depends(authorized)])
+def search(wanted: Search) -> dict:
+    """Ids only, best first. The page shows its own copy of a chat, so it can never show one it was not handed."""
+    with connect() as conn:
+        found = conn.execute(
+            """WITH q AS (SELECT websearch_to_tsquery('english', %(words)s) AS q),
+                    hit AS (SELECT m.conversation_id, max(ts_rank_cd(m.search_tsv, q, 1)) AS rank
+                            FROM message m, q WHERE m.search_tsv @@ q AND m.role = ANY(%(roles)s) GROUP BY 1),
+                    chat AS (SELECT c.*,
+                                    NOT %(questions)s AND to_tsvector('english', coalesce(c.title, '')) @@ q AS titled
+                             FROM conversation c, q)
+               SELECT c.id FROM chat c JOIN review r ON r.conversation_id = c.id
+               LEFT JOIN hit ON hit.conversation_id = c.id
+               WHERE NOT r.secret AND (c.titled OR hit.rank IS NOT NULL)
+                 AND NOT EXISTS (SELECT 1 FROM never_publish n WHERE (n.engine, n.source_id) = (c.engine, c.source_id))
+                 AND (%(engine)s::text IS NULL OR c.engine = %(engine)s)
+                 AND (%(year)s::int IS NULL OR extract(year FROM c.started_at) = %(year)s)
+               ORDER BY c.titled DESC, hit.rank DESC NULLS LAST, c.last_at DESC, c.id LIMIT 500""",
+            wanted.model_dump() | {"roles": ["user"] if wanted.questions else ["user", "assistant"]}).fetchall()
+        engines = conn.execute("""SELECT DISTINCT c.engine FROM conversation c JOIN review r ON r.conversation_id = c.id
+                                  WHERE NOT r.secret ORDER BY 1""").fetchall()
+    return {"chats": [r[0] for r in found], "engines": [r[0] for r in engines]}
 
 
 @app.post("/chats/{chat}/approve", dependencies=[Depends(authorized)])
