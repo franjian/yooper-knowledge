@@ -402,3 +402,21 @@ def test_the_command_prints_one_line_of_json(db, model):
                          capture_output=True, text=True, check=True).stdout
     assert out.count("\n") == 1
     assert len(json.loads(out)["chats"]) == 1
+
+
+def test_a_long_chat_is_read_once_and_a_clear_yes_is_not_asked_again(model):
+    pieces = ["first " * 800, "second " * 700, "third " * 800]
+    model.answers["first first"] = 0.01
+    model.answers["second second"] = 0.9
+    model.answers["third third"] = 0.3
+    verdict = review.judge("", pieces, {}, model)
+    assert verdict.reasons == tuple(f"{kind}: the model found something" for kind in review.QUESTIONS)
+    read = [prompt.split("<chat>")[1].split("</chat>")[0] for prompt in model.asked]
+    assert read == sorted(read, key=read.index)  # never back to an earlier piece
+    assert len(model.asked) < 4 * len(list(review.chunks("\n\n".join(["", *pieces]))))
+
+
+def test_doubt_in_one_piece_is_kept_when_a_later_piece_is_harmless(model):
+    model.answers["odd odd"] = 0.3
+    verdict = review.judge("", ["odd " * 1300, "plain " * 2000], {}, model)
+    assert verdict.reasons == tuple(f"{kind}: the model is not sure" for kind in review.QUESTIONS)
