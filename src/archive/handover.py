@@ -1,7 +1,8 @@
-"""What an approval page may see and search, and the two things it may do.
+"""What an approval page may see and search, and the three things it may do.
 
 This service holds the login that can read every chat, so the page (a blog, for example) never needs it.
 It hands over checked chats that hold no credential, and passes on the owner's yes or no. It decides nothing.
+Of the chats that were left out of the archive it shows a line each, and can bring one back.
 """
 from __future__ import annotations
 
@@ -175,6 +176,30 @@ def withdraw(chat: int) -> dict:
         conn.execute("SELECT publish_withdraw(%s)", (chat,))
     log.info("chat %d withdrawn", chat)
     return {"withdrawn": chat}
+
+
+@app.get("/left-out", dependencies=[Depends(authorized)])
+def left_out() -> dict:
+    """The chats whose tags kept them out of the archive, newest first, for as long as their text is kept."""
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT id, started_at, engine, source, coalesce(title, ''), tags, set_by,
+                      greatest(0, ceil(extract(epoch FROM last_at + interval '90 days' - now()) / 86400))::int
+               FROM waiting.chat WHERE verdict = 'left out' ORDER BY last_at DESC, id DESC""").fetchall()
+    return {"chats": [
+        {"id": chat, "started_at": started.isoformat(), "engine": engine, "source": source, "tags": tags,
+         "set_by": set_by, "days_left": days, "title": None if review.secrets(title) else title}  # null: withheld
+        for chat, started, engine, source, title, tags, set_by, days in rows]}
+
+
+@app.post("/left-out/{chat}/archive", dependencies=[Depends(authorized)])
+def bring_back(chat: int) -> dict:
+    with connect() as conn:
+        archived, = conn.execute("SELECT waiting.bring_back(%s)", (chat,)).fetchone()
+    if archived is None:
+        raise HTTPException(409, "this chat is not in the list any more")
+    log.info("waiting chat %d brought back as chat %d", chat, archived)
+    return {"archived": archived}
 
 
 @app.exception_handler(psycopg.Error)
