@@ -137,13 +137,17 @@ def run(conn: psycopg.Connection, tags: Sequence[Tag], callers: str, model: Mode
             log.error("the local model is away (%s); %d chats wait for the next run", exc, len(todo) - done)
             away = 1
             break
-        conn.execute(
-            """INSERT INTO waiting.verdict AS v (engine, source_id, tags, set_by, verdict, last_at)
-               VALUES (%s, %s, %s, %s, %s, %s)
-               ON CONFLICT (engine, source_id) DO UPDATE SET tags = excluded.tags, set_by = excluded.set_by,
-                   verdict = excluded.verdict, last_at = excluded.last_at, set_at = now()
-               WHERE v.set_by <> 'hand'""",
-            (engine, source_id, list(found.tags), found.set_by, found.verdict, last_at))
+        # Two steps, not ON CONFLICT DO UPDATE: since Postgres 16.16 that is an error when the row was set by hand.
+        values = {"engine": engine, "source_id": source_id, "tags": list(found.tags), "set_by": found.set_by,
+                  "verdict": found.verdict, "last_at": last_at}
+        if not conn.execute(
+                """UPDATE waiting.verdict SET tags = %(tags)s, set_by = %(set_by)s, verdict = %(verdict)s,
+                       last_at = %(last_at)s, set_at = now()
+                   WHERE (engine, source_id) = (%(engine)s, %(source_id)s) AND set_by <> 'hand'""", values).rowcount:
+            conn.execute(
+                """INSERT INTO waiting.verdict (engine, source_id, tags, set_by, verdict, last_at)
+                   VALUES (%(engine)s, %(source_id)s, %(tags)s, %(set_by)s, %(verdict)s, %(last_at)s)
+                   ON CONFLICT DO NOTHING""", values)
         done += 1
         log.info("waiting chat %d: %s (%d tags by %s, %d unsure)", chat, found.verdict, len(found.tags), found.set_by,
                  len(found.unsure))
