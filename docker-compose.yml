@@ -34,6 +34,7 @@ services:
       APP_PASSWORD: ${DB_APP_PASSWORD:?}
       PUBLIC_PASSWORD: ${DB_PUBLIC_PASSWORD:?}
       EMBED_PASSWORD: ${DB_EMBED_PASSWORD:?}
+      TAGGER_PASSWORD: ${DB_TAGGER_PASSWORD:?}
     networks: [db]
     depends_on:
       db: {condition: service_healthy}
@@ -56,6 +57,8 @@ services:
       DATABASE_URL: postgresql://archive_ingest:${DB_INGEST_PASSWORD:?}@db:5432/archive
       # LiteLLM key aliases to leave out, such as health checks and other automated callers.
       SKIP_SOURCES: ${SKIP_SOURCES?set SKIP_SOURCES in .env, it may be empty}
+      # Chats that start from this date on wait for their tags. Empty: every chat goes into the archive.
+      TAGGING_SINCE: ${TAGGING_SINCE:-}
     networks: [db, ingest]
     mem_limit: 384m
     read_only: true
@@ -84,6 +87,8 @@ services:
     environment:
       SECRET_GUARD_FP: /run/vault-fp/fingerprints.json
       DATABASE_URL: postgresql://archive_ingest:${DB_INGEST_PASSWORD:?}@db:5432/archive
+      # Chats that start from this date on wait for their tags. Empty: every chat goes into the archive.
+      TAGGING_SINCE: ${TAGGING_SINCE:-}
     networks: [db]
     mem_limit: 512m
     read_only: true

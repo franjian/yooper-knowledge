@@ -14,7 +14,8 @@ def run(dsn: str, passwords: dict[str, str]) -> list[str]:
     applied: list[str] = []
     with psycopg.connect(dsn) as conn:
         conn.execute("SELECT pg_advisory_xact_lock(727401)")
-        for role in ("archive_ingest", "archive_app", "archive_filter", "archive_public", "archive_embed"):
+        for role in ("archive_ingest", "archive_app", "archive_filter", "archive_public", "archive_embed",
+                     "archive_tagger"):
             if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
                 conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
         for role, password in passwords.items():
@@ -37,5 +38,5 @@ def run(dsn: str, passwords: dict[str, str]) -> list[str]:
 if __name__ == "__main__":
     passwords = {"archive_ingest": os.environ["INGEST_PASSWORD"], "archive_filter": os.environ["FILTER_PASSWORD"],
                  "archive_app": os.environ["APP_PASSWORD"], "archive_public": os.environ["PUBLIC_PASSWORD"],
-                 "archive_embed": os.environ["EMBED_PASSWORD"]}
+                 "archive_embed": os.environ["EMBED_PASSWORD"], "archive_tagger": os.environ["TAGGER_PASSWORD"]}
     print("applied:", run(os.environ["OWNER_DATABASE_URL"], passwords) or "nothing new")

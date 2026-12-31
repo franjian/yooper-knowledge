@@ -23,7 +23,7 @@ import psycopg
 
 from archive import chatgpt, mask
 from archive.export_types import Chat, Unreadable
-from archive.store import save
+from archive.store import is_known, save
 
 MAX_FILES = 100_000
 MAX_BYTES = 1_000_000_000  # of one file, unpacked
@@ -131,8 +131,7 @@ def _store(parser: Parser, item: dict[str, Any], conn: psycopg.Connection | None
             result.messages += len(chat.messages)
             return
         with conn.transaction():
-            known = conn.execute("SELECT 1 FROM conversation WHERE engine = %s AND source_id = %s",
-                                 (parser.ENGINE, mask.mask(chat.source_id))).fetchone()
+            known = is_known(conn, parser.ENGINE, chat.source_id)
             added = save(
                 conn,
                 engine=parser.ENGINE,
@@ -143,8 +142,8 @@ def _store(parser: Parser, item: dict[str, Any], conn: psycopg.Connection | None
                 messages=chat.messages,
                 started_at=chat.started_at,
                 last_at=max(chat.started_at, chat.messages[-1].created_at),
-            )[1]
-        result.new += known is None
+            ).new
+        result.new += not known
         result.messages += added
     except psycopg.OperationalError:
         raise

@@ -71,10 +71,13 @@ def run(snapshot: Path, user_id: str, conn: psycopg.Connection) -> int:
     finally:
         source.close()
 
-    def archived() -> int:
-        return conn.execute("SELECT count(*) FROM conversation WHERE engine = %s", (ENGINE,)).fetchone()[0]
+    def stored() -> tuple[int, int]:
+        """How many chats are in the archive and in the waiting room."""
+        return conn.execute(
+            """SELECT (SELECT count(*) FROM conversation WHERE engine = %s),
+                      (SELECT count(*) FROM waiting.conversation WHERE engine = %s)""", (ENGINE, ENGINE)).fetchone()
 
-    before, added, empty, failed = archived(), 0, 0, 0
+    before, added, empty, failed = sum(stored()), 0, 0, 0
     now = datetime.now(UTC)
     for chat_id, title, raw in chats:
         try:
@@ -93,7 +96,7 @@ def run(snapshot: Path, user_id: str, conn: psycopg.Connection) -> int:
                     messages=found,
                     started_at=found[0].created_at,
                     last_at=found[-1].created_at,
-                )[1]
+                ).new
         except psycopg.OperationalError:
             raise
         except psycopg.Error as exc:  # its text quotes the row, so log only the code
@@ -102,9 +105,10 @@ def run(snapshot: Path, user_id: str, conn: psycopg.Connection) -> int:
         except (ValueError, TypeError, AttributeError, KeyError) as exc:
             failed += 1
             log.error("chat %s unreadable: %s", chat_id, type(exc).__name__)
-    after = archived()
-    log.info("%d chats: %d new, %d new messages, %d without text, %d failed; %d archived in all; "
-             "%d chats of other accounts left out", len(chats), after - before, added, empty, failed, after, others)
+    archived, waiting = stored()
+    log.info("%d chats: %d new, %d new messages, %d without text, %d failed; %d archived in all, %d waiting; "
+             "%d chats of other accounts left out", len(chats), archived + waiting - before, added, empty, failed,
+             archived, waiting, others)
     return failed
 
 
