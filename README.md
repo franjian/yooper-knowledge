@@ -110,9 +110,24 @@ message they typed (the last one counts), else at the end of the chat's or sessi
 tag generator, when it is on, replaces a chat's tags after each answer; the typed mark is safe from that.
 `bin/import-open-webui.sh --count` says how many chats have tags and marks, and stores nothing.
 
+Every other chat gets its tags from `tag.py`, run nightly after the imports:
+
+    bin/tag-chats.sh          # chats without a verdict; then moves or cleans up
+    bin/tag-chats.sh --all    # every waiting chat not marked by hand again, after changing TAG_LIST
+    bin/tag-chats.sh --trial  # what the archived chats would get. Stores nothing, prints ids and tags as JSON lines
+
+- `TAG_LIST` in `.env` is your list: `name = archive = what it covers | name = leave = what it covers`. The last part ends
+  the question "Is the main subject of this chat ...?", so write it that way and keep it narrow. A chat can have several.
+- `CALLER_TAGS` gives a LiteLLM caller fixed tags instead: `caller=tag+tag,other-*=tag`.
+- The same local model as for publishing answers one yes-or-no question per tag. It reads one overview of at most 5,000
+  characters: the title, what the person typed and the start of each answer, shortened evenly in a long chat.
+- **One archive tag is enough to archive.** A chat is left out only when a tag fits and every tag that fits is a leave-out
+  one. When the model is unsure about an archive tag, or no tag fits, the chat is archived.
+- When the model is away, nothing is decided and the next run tries again.
+
 - Chats that started before the date, and chats that are already archived, go into the archive as before.
 - Search, the vectors, the publish filter and the approval page have no rights on `waiting`. The role `archive_tagger` can
-  move and clean up, and nothing else.
+  read what waits, write a verdict that is not by hand, move and clean up. It has no rights on the archive.
 - To go back, empty the setting and restart. What still waits stays there until it is moved.
 
 ## Vectors for search by meaning
