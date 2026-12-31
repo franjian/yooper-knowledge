@@ -12,7 +12,7 @@ Run it on a private network: the database holds whatever people typed.
 - `src/archive/otlp.py` reads LiteLLM's spans; `store.py` writes conversations without doubles;
   `receiver.py` is the endpoint; `open_webui.py`, `claude_code.py` and
   `exports.py` are the importers; `review.py` is the publish filter;
-  `handover.py` serves an approval page;
+  `handover.py` serves an approval page; `embed.py` makes the vectors for search by meaning;
   `migrations/` is the schema.
 - The receiver has no published port. LiteLLM reaches it on the Docker network `query-archive-ingest`,
   which this stack creates, so **start this stack before LiteLLM** on a new host.
@@ -89,6 +89,21 @@ Ask ChatGPT for your data (Settings, Data controls, Export data) and put the zip
 - To add a service, write a module like `chatgpt.py`, with `ENGINE`, `files()` and `chat()`, and list it in `PARSERS`
   in `exports.py`. If the chats are your own, add its engine to `ENGINES` in `review.py`.
 
+## Vectors for search by meaning
+
+    bin/embed.sh    # questions and answers that have none yet; run it nightly, after the imports
+
+- An embedding model turns each text into a vector, and texts about the same thing get vectors close to each other. The
+  model sees everything in the archive, so **run it on your own machine**, behind LiteLLM. `EMBED_KEY` is a LiteLLM key
+  that may use that one model; the job refuses to start with a key that may use more, or none. Give that model no
+  fallbacks.
+- It must return 768 numbers. `embedding.py` holds the two words nomic-embed-text wants before a text.
+- A long message is cut into pieces of at most 1,500 characters, where a paragraph, line or sentence ends, and each
+  piece has its own vector. Messages with more than one: `select message_id, count(*) from message_embedding group by 1
+  having count(*) > 1`.
+- The job's login can read questions and answers and add vectors, nothing else. When a text is changed, for example to
+  mask a secret, its vectors are deleted and the next run makes new ones.
+
 ## Choose what may be published
 
 Nothing leaves the archive by itself. `review.py` sorts your own chats (not the gateway's calls) into *ready for
@@ -96,6 +111,9 @@ approval* and *held back*, and a chat is copied into the separate `published` sc
 
     bin/review-chats.sh          # chats that are new or changed
     bin/review-chats.sh --all    # every chat, after changing the rules or PRIVATE_WORDS
+
+Run the first one nightly, after the imports. It fails only when the model is away; a chat the model has no clear answer
+for is held back.
 
 - Fixed rules hold back credentials, IP and hardware addresses, internal host names, email addresses, phone
   numbers, street addresses and the names in `PRIVATE_WORDS` (`kind:word`, separated by commas; the kinds are

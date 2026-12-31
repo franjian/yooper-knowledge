@@ -11,6 +11,7 @@ import math
 import os
 import re
 import sys
+import urllib.error
 import urllib.request
 from collections import Counter
 from collections.abc import Iterator, Sequence
@@ -71,10 +72,15 @@ _COORDINATES = re.compile(r"-?\d{1,2}\.\d{3,}°?\s*[NS]?\s*,\s*-?\d{1,3}\.\d{3,}
 class Verdict:
     reasons: tuple[str, ...]
     secret: bool = False
+    away: bool = False  # the model did not answer at all, so every other chat has the same problem
 
 
 class ModelError(RuntimeError):
     """The local model gave no usable answer."""
+
+
+class ModelAway(ModelError):
+    """It did not answer at all."""
 
 
 def private_words(setting: str) -> dict[str, re.Pattern[str]]:
@@ -176,8 +182,10 @@ class Model:
                 word = candidate["token"].strip().lower()
                 if word in sums:
                     sums[word] += math.exp(candidate["logprob"])
+        except urllib.error.HTTPError as exc:  # 4xx: this chat does not fit, others may
+            raise (ModelError if exc.code < 500 else ModelAway)(f"HTTP {exc.code}") from None
         except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
-            raise ModelError(type(exc).__name__) from None
+            raise ModelAway(type(exc).__name__) from None
         if sum(sums.values()) < 0.5:
             raise ModelError("neither yes nor no")
         return sums["yes"] / sum(sums.values())
@@ -189,7 +197,7 @@ def judge(title: str, texts: list[str], words: dict[str, re.Pattern[str]], model
         return Verdict(tuple(found), secret=True)
     reasons = shapes(text, words)
     sure = {kind: 0.0 for kind in QUESTIONS if not any(r.startswith(kind) for r in reasons)}
-    failed = None
+    failed, away = None, False
     try:
         # Every question about one piece before the next piece: the model then reads each piece only once.
         for chunk in chunks(text):
@@ -197,20 +205,20 @@ def judge(title: str, texts: list[str], words: dict[str, re.Pattern[str]], model
                 if sure[kind] < HOLD:  # a clear yes stays one
                     sure[kind] = max(sure[kind], model.probability(QUESTIONS[kind], chunk))
     except ModelError as exc:
-        failed = f"{UNCHECKED}the local model failed ({exc})"
+        failed, away = f"{UNCHECKED}the local model failed ({exc})", isinstance(exc, ModelAway)
     log.debug("%s", sure)
     reasons += [f"{kind}: the model {'found something' if p >= HOLD else 'is not sure'}"
                 for kind, p in sure.items() if p >= DOUBT]
     if failed:
         reasons.append(failed)
-    return Verdict(tuple(reasons))
+    return Verdict(tuple(reasons), away=away)
 
 
 def run(conn: psycopg.Connection, words: dict[str, re.Pattern[str]], model: Model, everything: bool = False,
         skip: Sequence[str] = ()) -> int:
     """Check every chat that is new, changed or was not fully checked, except those from the sources in skip.
 
-    Returns how many are left unchecked.
+    Returns for how many the model was away. A chat it has no clear answer for is held, and is no fault.
     """
     # Two runs would overwrite each other's verdicts, perhaps with those of older rules. Held until conn closes.
     if not conn.execute("SELECT pg_try_advisory_lock(727402)").fetchone()[0]:
@@ -222,7 +230,7 @@ def run(conn: psycopg.Connection, words: dict[str, re.Pattern[str]], model: Mode
              AND (%s OR r.digest IS DISTINCT FROM conversation_digest(c.id)
                   OR EXISTS (SELECT 1 FROM unnest(r.reasons) reason WHERE starts_with(reason, %s)))
            ORDER BY c.id""", (ENGINES, list(skip), everything, UNCHECKED))]
-    unchecked = 0
+    unchecked = away = 0
     for chat in todo:
         # One statement, so the digest belongs to exactly this text.
         row = conn.execute(
@@ -235,6 +243,7 @@ def run(conn: psycopg.Connection, words: dict[str, re.Pattern[str]], model: Mode
         digest, title, texts = row
         verdict = judge(title, texts, words, model)
         unchecked += any(r.startswith(UNCHECKED) for r in verdict.reasons)
+        away += verdict.away
         conn.execute(
             """INSERT INTO review (conversation_id, digest, state, reasons, secret) VALUES (%s, %s, %s, %s, %s)
                ON CONFLICT (conversation_id) DO UPDATE SET digest = excluded.digest, state = excluded.state,
@@ -242,7 +251,7 @@ def run(conn: psycopg.Connection, words: dict[str, re.Pattern[str]], model: Mode
             (chat, digest, "held" if verdict.reasons else "ready", list(verdict.reasons), verdict.secret))
         log.info("chat %d: %s", chat, "; ".join(verdict.reasons) or "ready")
     log.info("%d checked, %d of them not fully", len(todo), unchecked)
-    return unchecked
+    return away
 
 
 def main() -> int:
