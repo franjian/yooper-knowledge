@@ -118,6 +118,23 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
+  # Gives each waiting chat its tags: bin/tag-chats.sh. Its only network has no way out, so chat text stays here.
+  tag:
+    image: query-archive:local
+    profiles: [tag]
+    user: "${ARCHIVE_UID:-1000}:${ARCHIVE_GID:-1000}"
+    environment:
+      DATABASE_URL: postgresql://archive_tagger:${DB_TAGGER_PASSWORD:?}@db:5432/archive
+      # For --trial, which reads the archive and can write nothing.
+      TRIAL_DATABASE_URL: postgresql://archive_filter:${DB_FILTER_PASSWORD:?}@db:5432/archive
+      TAG_LIST: ${TAG_LIST:-}
+      CALLER_TAGS: ${CALLER_TAGS:-}
+    networks: [db]
+    mem_limit: 256m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
   # Vectors for search by meaning: bin/embed.sh. It reaches the database and the gateway, and has no way out to the internet.
   embed:
     image: query-archive:local
