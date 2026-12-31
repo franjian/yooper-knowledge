@@ -1,4 +1,4 @@
-"""Made-up chats in the shape Open WebUI 0.13 stores them."""
+"""Made-up chats in the shapes Open WebUI 0.13 and 0.14 store them."""
 import json
 import sqlite3
 from datetime import UTC, datetime
@@ -186,3 +186,101 @@ def test_a_chats_own_tags_are_read(importer, live, db, monkeypatch, caplog, tmp_
     caplog.set_level("INFO")
     open_webui.count(tmp_path / "copy.db", ME)
     assert "8 chats, nothing stored; 5 have tags; marked by hand: 3 to archive, 1 to leave out" in caplog.text
+
+
+def upgrade(live):
+    """Move the messages and tags of the stored chats the way the upgrade to 0.14 does."""
+    conn = live[1]
+    conn.execute("""CREATE TABLE IF NOT EXISTS chat_message (id TEXT PRIMARY KEY, chat_id TEXT, user_id TEXT, role TEXT,
+                    parent_id TEXT, content JSON, output JSON, model_id TEXT, files JSON, done BOOLEAN, usage JSON,
+                    created_at BIGINT, data JSON)""")
+    conn.execute("CREATE TABLE IF NOT EXISTS resource_tag (id TEXT, resource_type TEXT, resource_id TEXT, tag_id TEXT)")
+    for i, raw, meta in conn.execute("SELECT id, chat, meta FROM chat").fetchall():
+        body = json.loads(raw)
+        # The rows come in any order.
+        for key, m in reversed(body.pop("history", {}).get("messages", {}).items()):
+            conn.execute("INSERT INTO chat_message VALUES (?, ?, 'u', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                f"{i}-{key}", i, m["role"], str(int(key) - 1) if int(key) else None,
+                json.dumps(m["content"]), json.dumps(m.get("output")), m.get("model"),
+                json.dumps(m.get("files")), m.get("done"), json.dumps(m.get("usage")), int(m["timestamp"]),
+                json.dumps({"childrenIds": []})))
+        for tag in json.loads(meta).pop("tags", []):
+            conn.execute("INSERT INTO resource_tag VALUES (?, 'chat', ?, ?)", (f"{i}{tag}", i, tag))
+        conn.execute("UPDATE chat SET chat = ?, meta = '{}' WHERE id = ?", (json.dumps(body), i))
+
+
+THINKING = '<details type="reasoning" done="true">\n<summary>x</summary>\nhidden\n</details>\n'
+
+
+def test_after_the_upgrade_to_014_nothing_is_stored_twice_and_new_chats_arrive(importer, live, db):
+    put(live, "c1", chat(msg("user", "yes", 0), msg("assistant", f"{THINKING}sure? ", 1,
+                                                      usage={"completion_tokens": 7}),
+                         msg("user", "yes", 1), msg("assistant", "ok", 1)))
+    put(live, "c2", chat(msg("user", "look", 0, files=[{"type": "file", "name": "plan.pdf"}])))
+    importer()
+    everything = "SELECT id, conversation_id, role, text, model, tokens, created_at FROM message ORDER BY id"
+    before = db.execute(everything).fetchall()
+    upgrade(live)
+    for _ in range(2):
+        assert importer() == 0
+        assert db.execute(everything).fetchall() == before
+    put(live, "c3", chat(msg("user", "new one", 9), msg("assistant", f"{THINKING}fine", 9, usage={"output_tokens": 3},
+                                                      output=[{"type": "function_call_output", "output": "hidden"}])))
+    upgrade(live)
+    importer()
+    assert rows(db)[-2:] == [("user", "new one"), ("assistant", "fine")]
+    assert db.execute("SELECT tokens, model FROM message WHERE text = 'fine'").fetchone() == (3, "some-model")
+    assert count(db, "message") == len(before) + 2
+
+
+def test_in_014_half_an_answer_waits_and_other_forms_overrule_the_columns(importer, live, db):
+    put(live, "c", chat(msg("user", "q", 0), msg("assistant", "half", 1)))
+    upgrade(live)
+    now = datetime.now(UTC).timestamp()
+    live[1].execute("UPDATE chat_message SET done = NULL, created_at = ? WHERE role = 'assistant'", (int(now),))
+    live[1].execute("UPDATE chat_message SET created_at = 0, data = ? WHERE role = 'user'",
+                    (json.dumps({"timestamp": T0}),))
+    importer()
+    assert rows(db) == [("user", "q")]
+    assert db.execute("SELECT created_at FROM message").fetchone()[0] == datetime.fromtimestamp(T0, UTC)
+
+
+def test_in_014_other_accounts_stay_out(importer, live, db):
+    put(live, "mine", chat(msg("user", "my question", 0)))
+    put(live, "theirs", chat(msg("user", "their question", 0)), user=OTHER)
+    upgrade(live)
+    importer()
+    assert rows(db) == [("user", "my question")]
+
+
+def test_in_014_tags_come_from_their_own_table(importer, live, tmp_path):
+    put(live, "c", chat(msg("user", "q", 0)), meta='{"tags": ["skip", "home"]}')
+    upgrade(live)
+    live[1].execute("INSERT INTO resource_tag VALUES ('x', 'note', 'c', 'other')")
+    importer()
+    (found,), _, _ = open_webui._chats(tmp_path / "copy.db", ME)
+    assert sorted(open_webui._tags(found[3])) == ["home", "skip"]
+
+
+def test_the_snapshot_leaves_out_tool_output(importer, live, tmp_path):
+    put(live, "c", chat(msg("user", "q", 0), msg("assistant", "a", 1, output=[{"output": "hidden-tool-output"}])))
+    upgrade(live)
+    importer()
+    assert b"hidden-tool-output" not in (tmp_path / "copy.db").read_bytes()
+
+
+def test_a_sudden_loss_of_text_is_an_error(importer, live, db, caplog):
+    for i in range(3):
+        put(live, f"c{i}", chat(msg("user", "hello", 0)))
+    assert importer() == 0
+    put(live, "c0", {})
+    assert importer() == 0  # one emptied chat is not most of them
+    put(live, "c1", {})
+    assert importer() == 1
+    assert "2 of 3 chats have no text" in caplog.text
+    assert count(db, "message") == 3
+
+
+def test_a_new_account_with_empty_chats_is_no_error(importer, live):
+    put(live, "c", {})
+    assert importer() == 0
