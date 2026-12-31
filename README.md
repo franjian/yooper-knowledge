@@ -49,6 +49,8 @@ and a user who can read the file; as root, set `HOME` or `VAULT_FP_DIR` so the f
 - It imports one account. For the others it logs only how many chats it left out.
 - Questions, answers and the names of attachments are kept, with edited and regenerated versions. Thinking, tool
   calls and tool output are not. A second run adds only what is new.
+- It reads Open WebUI 0.13 and 0.14, which keep messages and tags in different tables. Upgrading from one to the other
+  stores nothing twice. If most chats suddenly have no text, because the layout changed again, the import fails.
 - If Open WebUI also goes through LiteLLM, add its key alias to `SKIP_SOURCES`, or each chat is stored twice.
   Chats Open WebUI never saves (temporary ones), or that are deleted before the next run, are then not archived.
 
