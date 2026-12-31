@@ -14,10 +14,11 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
     ExportTraceServiceResponse,
 )
+from psycopg import sql
 
 from archive import mask
 from archive.otlp import Call, calls
-from archive.store import find_continued, save
+from archive.store import find_continued, save, tagging_since
 
 ENGINE = "litellm"
 MAX_BODY = 64 * 1024 * 1024
@@ -25,6 +26,7 @@ PROTOBUF = "application/x-protobuf"
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 log = logging.getLogger("archive.receiver")
+tagging_since()  # a date that cannot be read stops the start, not each call
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -40,8 +42,12 @@ def store_call(conn: psycopg.Connection, call: Call) -> bool:
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (scoped(call.source, call.call_id),))
         known = conn.execute(
             """SELECT k.status, c.source_id FROM call k JOIN conversation c ON c.id = k.conversation_id
+               WHERE k.source = %s AND k.call_id = %s
+               UNION ALL
+               SELECT k.status, c.source_id
+               FROM waiting.call k JOIN waiting.conversation c ON c.id = k.conversation_id
                WHERE k.source = %s AND k.call_id = %s""",
-            (call.source, call.call_id),
+            (call.source, call.call_id) * 2,
         ).fetchone()
         if known and (known[0] == "ok" or call.status == "error"):
             return False
@@ -51,7 +57,7 @@ def store_call(conn: psycopg.Connection, call: Call) -> bool:
             or find_continued(conn, ENGINE, call.source, call.history)
             or scoped(call.source, call.call_id)
         )
-        conversation_id, _ = save(
+        saved = save(
             conn,
             engine=ENGINE,
             source_id=source_id,
@@ -62,14 +68,15 @@ def store_call(conn: psycopg.Connection, call: Call) -> bool:
             last_at=call.ended_at,
         )
         conn.execute(
-            """INSERT INTO call (call_id, conversation_id, source, model, provider, status,
+            sql.SQL("""INSERT INTO {}.call (call_id, conversation_id, source, model, provider, status,
                                  started_at, ended_at, tokens_in, tokens_out, cost_usd)
                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (source, call_id) DO UPDATE
                  SET status = excluded.status, ended_at = excluded.ended_at,
                      tokens_in = excluded.tokens_in, tokens_out = excluded.tokens_out,
-                     cost_usd = excluded.cost_usd, model = excluded.model, provider = excluded.provider""",
-            (call.call_id, conversation_id, call.source, call.model, call.provider, call.status,
+                     cost_usd = excluded.cost_usd, model = excluded.model, provider = excluded.provider""").format(
+                         sql.Identifier(saved.schema)),
+            (call.call_id, saved.id, call.source, call.model, call.provider, call.status,
              call.started_at, call.ended_at, call.tokens_in, call.tokens_out, call.cost_usd),
         )
         return True

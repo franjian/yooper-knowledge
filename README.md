@@ -89,6 +89,26 @@ Ask ChatGPT for your data (Settings, Data controls, Export data) and put the zip
 - To add a service, write a module like `chatgpt.py`, with `ENGINE`, `files()` and `chat()`, and list it in `PARSERS`
   in `exports.py`. If the chats are your own, add its engine to `ENGINES` in `review.py`.
 
+## Tags: choose which new chats are archived
+
+Off by default: without `TAGGING_SINCE` in `.env`, every chat goes into the archive.
+
+With a date there (`2030-01-31`, or `2030-01-31T00:00-05:00`; a date alone is midnight UTC), a chat that starts from then
+on is masked and stored in a separate schema, `waiting`, until its verdict is known:
+
+- `archive`: `waiting.land(engine, source_id)` moves it into the archive in one transaction. A chat that is in both places
+  is merged without doubles.
+- `left out`: it stays in the waiting room. `waiting.clean_up()` deletes its text 90 days after its last message.
+- `undecided`, or no verdict: it waits. New messages undo a verdict, unless it was set by hand.
+
+`waiting.verdict` holds the tags and the verdict without any text, and is kept, so that an importer that offers the same
+chat every night does not bring it back until it has something new.
+
+- Chats that started before the date, and chats that are already archived, go into the archive as before.
+- Search, the vectors, the publish filter and the approval page have no rights on `waiting`. The role `archive_tagger` can
+  move and clean up, and nothing else.
+- To go back, empty the setting and restart. What still waits stays there until it is moved.
+
 ## Vectors for search by meaning
 
     bin/embed.sh    # questions and answers that have none yet; run it nightly, after the imports

@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
+from typing import NamedTuple
 
 import psycopg
+from psycopg import sql
 
 from archive.mask import mask
 
@@ -56,6 +59,32 @@ def masked(messages: Iterable[Message]) -> list[Message]:
     return [replace(m, text=mask(m.text)) for m in messages]
 
 
+class Saved(NamedTuple):
+    id: int | None  # None when the chat was decided on before and has nothing new
+    new: int
+    schema: str = "public"  # or "waiting"
+
+
+def tagging_since() -> datetime | None:
+    """Chats that start from here on wait for their tags. None, the default: every chat goes into the archive."""
+    if not (setting := os.environ.get("TAGGING_SINCE", "").strip()):
+        return None
+    try:
+        since = datetime.fromisoformat(setting)
+    except ValueError:
+        raise SystemExit("TAGGING_SINCE must be empty or a date, like 2030-01-31 or 2030-01-31T00:00-05:00") from None
+    return since if since.tzinfo else since.replace(tzinfo=UTC)
+
+
+def is_known(conn: psycopg.Connection, engine: str, source_id: str) -> bool:
+    """Whether this chat is in the archive or the waiting room."""
+    key = (engine, mask(source_id))
+    return conn.execute(
+        """SELECT EXISTS (SELECT 1 FROM conversation WHERE (engine, source_id) = (%s, %s))
+               OR EXISTS (SELECT 1 FROM waiting.conversation WHERE (engine, source_id) = (%s, %s))""",
+        (*key, *key)).fetchone()[0]
+
+
 def find_continued(
     conn: psycopg.Connection, engine: str, source: str, messages: Sequence[Message]
 ) -> str | None:
@@ -67,15 +96,30 @@ def find_continued(
     questions = [h for m, h in zip(messages, digests, strict=True) if m.role == "user"]
     if not answers or not questions:
         return None
+    asked = {"engine": engine, "source": source, "answer": answers[-1], "question": questions[0]}
     row = conn.execute(
-        """SELECT c.source_id FROM conversation c
-           WHERE c.engine = %s AND c.source = %s
-             AND EXISTS (SELECT 1 FROM message m WHERE m.conversation_id = c.id AND m.hash = %s)
-             AND EXISTS (SELECT 1 FROM message m WHERE m.conversation_id = c.id AND m.hash = %s)
-           ORDER BY c.last_at DESC LIMIT 1""",
-        (engine, source, answers[-1], questions[0]),
-    ).fetchone()
+        """SELECT c.source_id, c.last_at FROM conversation c
+           WHERE c.engine = %(engine)s AND c.source = %(source)s
+             AND EXISTS (SELECT 1 FROM message m WHERE m.conversation_id = c.id AND m.hash = %(answer)s)
+             AND EXISTS (SELECT 1 FROM message m WHERE m.conversation_id = c.id AND m.hash = %(question)s)
+           UNION ALL
+           SELECT c.source_id, c.last_at FROM waiting.conversation c
+           WHERE c.engine = %(engine)s AND c.source = %(source)s
+             AND EXISTS (SELECT 1 FROM waiting.message m WHERE m.conversation_id = c.id AND m.hash = %(answer)s)
+             AND EXISTS (SELECT 1 FROM waiting.message m WHERE m.conversation_id = c.id AND m.hash = %(question)s)
+           ORDER BY last_at DESC LIMIT 1""", asked).fetchone()
     return row[0] if row else None
+
+
+def _waits(conn: psycopg.Connection, engine: str, source_id: str, started_at: datetime) -> bool:
+    """Whether a chat goes to the waiting room: it started after the switch-on and is not archived already."""
+    since = tagging_since()
+    if since is None or started_at < since:
+        return False
+    # Until the end of the transaction, so that it cannot be moved to the archive meanwhile.
+    conn.execute("SELECT waiting.lock_chat(%s, %s)", (engine, source_id))
+    return not conn.execute("SELECT 1 FROM conversation WHERE engine = %s AND source_id = %s",
+                            (engine, source_id)).fetchone()
 
 
 def save(
@@ -89,29 +133,35 @@ def save(
     started_at: datetime,
     last_at: datetime,
     title: str | None = None,
-) -> tuple[int, int]:
-    """Store a conversation, masked. Returns its id and how many messages were new.
+) -> Saved:
+    """Store a conversation, masked, in the archive or the waiting room. Call it inside a transaction.
 
     The title is only set on a new conversation, so one changed in the archive stays changed.
-    A message whose source_id is already stored, in any conversation, is not stored again.
+    In the archive, a message whose source_id is already stored, in any conversation, is not stored again.
     Raises mask.Unavailable, before anything is written, when secrets cannot be recognised.
     """
     source_id, messages = mask(source_id), masked(messages)
     title = mask(clean_text(title)) if title else None
+    schema = "waiting" if _waits(conn, engine, source_id, started_at) else "public"
+    if schema == "waiting" and conn.execute(
+            """SELECT 1 FROM waiting.verdict v WHERE v.engine = %s AND v.source_id = %s AND v.last_at >= %s
+                 AND NOT EXISTS (SELECT 1 FROM waiting.conversation c
+                                 WHERE (c.engine, c.source_id) = (v.engine, v.source_id))""",
+            (engine, source_id, last_at)).fetchone():
+        return Saved(None, 0, schema)  # its text was deleted, or it is a copy with nothing of its own
     conversation_id = conn.execute(
-        """INSERT INTO conversation AS c (engine, source_id, source, model, title, started_at, last_at)
+        sql.SQL("""INSERT INTO {}.conversation AS c (engine, source_id, source, model, title, started_at, last_at)
            VALUES (%s, %s, %s, %s, %s, %s, %s)
            ON CONFLICT (engine, source_id) DO UPDATE
              SET last_at = greatest(c.last_at, excluded.last_at),
                  started_at = least(c.started_at, excluded.started_at)
-           RETURNING id""",
+           RETURNING id""").format(sql.Identifier(schema)),
         (engine, source_id, source, model, title, started_at, last_at),
     ).fetchone()[0]
+    add = sql.SQL("""INSERT INTO {}.message (conversation_id, hash, role, text, model, created_at, tokens, source_id)
+                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""").format(sql.Identifier(schema))
     new = 0
     for m, digest in zip(messages, hashes(messages), strict=True):
         new += conn.execute(
-            """INSERT INTO message (conversation_id, hash, role, text, model, created_at, tokens, source_id)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
-            (conversation_id, digest, m.role, m.text, m.model, m.created_at, m.tokens, m.source_id),
-        ).rowcount
-    return conversation_id, new
+            add, (conversation_id, digest, m.role, m.text, m.model, m.created_at, m.tokens, m.source_id)).rowcount
+    return Saved(conversation_id, new, schema)

@@ -17,7 +17,7 @@ from typing import Any
 import psycopg
 
 from archive import mask
-from archive.store import Message, clean_text, save
+from archive.store import Message, clean_text, is_known, save
 
 ENGINE = "claude-code"
 
@@ -37,8 +37,7 @@ def _store(conn: psycopg.Connection, chat: dict[str, Any], source: str) -> tuple
     """Returns whether the session is new, and how many of its messages are."""
     messages = [_message(m) for m in chat["messages"]]
     with conn.transaction():
-        known = conn.execute("SELECT 1 FROM conversation WHERE engine = %s AND source_id = %s",
-                             (ENGINE, mask.mask(chat["id"]))).fetchone()
+        known = is_known(conn, ENGINE, chat["id"])
         added = save(
             conn,
             engine=ENGINE,
@@ -49,7 +48,7 @@ def _store(conn: psycopg.Connection, chat: dict[str, Any], source: str) -> tuple
             messages=messages,
             started_at=messages[0].created_at,
             last_at=messages[-1].created_at,
-        )[1]
+        ).new
         if not known and not added:  # a copy of another session, with nothing of its own yet
             raise psycopg.Rollback
     return not known and added > 0, added
