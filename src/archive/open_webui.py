@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import sys
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from typing import Any
 import psycopg
 
 from archive import mask
+from archive.marks import ARCHIVE, LEFT_OUT, by_hand
 from archive.store import Message, clean_role, clean_text, save
 
 ENGINE = "open-webui"
@@ -59,17 +61,41 @@ def _text(m: dict[str, Any], role: str) -> str:
     return clean_text("\n".join([content.strip(), *files])).strip()
 
 
-def run(snapshot: Path, user_id: str, conn: psycopg.Connection) -> int:
-    """Store the account's chats, one transaction each. Returns how many failed."""
+def _tags(raw: str | None) -> list[str]:
+    """The chat's own tags. Open WebUI's tag generator, when it is on, replaces them after each answer."""
+    found = json.loads(raw) if raw else []
+    return [str(tag) for tag in found] if isinstance(found, list) else []
+
+
+def _chats(snapshot: Path, user_id: str) -> tuple[list[tuple[str, str, str, str | None]], int]:
+    """(id, title, chat, tags) of every chat of the account, and how many chats other accounts have."""
     source = sqlite3.connect(f"{snapshot.resolve().as_uri()}?mode=ro", uri=True)
     try:
         if not source.execute("SELECT 1 FROM user WHERE id = ?", (user_id,)).fetchone():
             raise SystemExit("OPEN_WEBUI_USER_ID is not an account in this Open WebUI")
         # No ORDER BY: SQLite would sort these large rows through a file, and the container is read-only.
-        chats = source.execute("SELECT id, title, chat FROM chat WHERE user_id = ?", (user_id,)).fetchall()
+        chats = source.execute("SELECT id, title, chat, tags FROM chat WHERE user_id = ?", (user_id,)).fetchall()
         others = source.execute("SELECT count(*) FROM chat WHERE user_id <> ?", (user_id,)).fetchone()[0]
     finally:
         source.close()
+    return chats, others
+
+
+def count(snapshot: Path, user_id: str) -> None:
+    """Only say what is there. Stores nothing."""
+    chats, _ = _chats(snapshot, user_id)
+    now, tagged, marks = datetime.now(UTC), 0, Counter()
+    for _, title, raw, tags in chats:
+        tagged += bool(own := _tags(tags))
+        typed = [m.text for m in messages(json.loads(raw), now) if m.role == "user"]
+        marks[by_hand(typed, title, own)] += 1
+    log.info("%d chats, nothing stored; %d have tags; marked by hand: %d to archive, %d to leave out",
+             len(chats), tagged, marks[ARCHIVE], marks[LEFT_OUT])
+
+
+def run(snapshot: Path, user_id: str, conn: psycopg.Connection) -> int:
+    """Store the account's chats, one transaction each. Returns how many failed."""
+    chats, others = _chats(snapshot, user_id)
 
     def stored() -> tuple[int, int]:
         """How many chats are in the archive and in the waiting room."""
@@ -79,7 +105,7 @@ def run(snapshot: Path, user_id: str, conn: psycopg.Connection) -> int:
 
     before, added, empty, failed = sum(stored()), 0, 0, 0
     now = datetime.now(UTC)
-    for chat_id, title, raw in chats:
+    for chat_id, title, raw, tags in chats:
         try:
             found = messages(json.loads(raw), now)
             if not found:
@@ -93,6 +119,7 @@ def run(snapshot: Path, user_id: str, conn: psycopg.Connection) -> int:
                     source=ENGINE,
                     model=next((m.model for m in reversed(found) if m.model), None),
                     title=title,
+                    tags=_tags(tags),
                     messages=found,
                     started_at=found[0].created_at,
                     last_at=found[-1].created_at,
@@ -114,9 +141,14 @@ def run(snapshot: Path, user_id: str, conn: psycopg.Connection) -> int:
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    count_only = "--count" in sys.argv[1:]
+    (path,) = (a for a in sys.argv[1:] if a != "--count")
+    if count_only:
+        count(Path(path), os.environ["OPEN_WEBUI_USER_ID"])
+        return 0
     try:
         with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, connect_timeout=5) as conn:
-            return 1 if run(Path(sys.argv[1]), os.environ["OPEN_WEBUI_USER_ID"], conn) else 0
+            return 1 if run(Path(path), os.environ["OPEN_WEBUI_USER_ID"], conn) else 0
     except psycopg.OperationalError as exc:
         log.error("database unavailable: %s", exc.sqlstate or type(exc).__name__)
     except mask.Unavailable as exc:

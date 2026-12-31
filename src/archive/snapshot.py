@@ -18,7 +18,9 @@ def snapshot(live: Path, copy: Path) -> None:
         conn.execute("PRAGMA busy_timeout = 60000")
         conn.execute("BEGIN")
         conn.execute("CREATE TABLE user AS SELECT id FROM live.user")
-        conn.execute("CREATE TABLE chat AS SELECT id, user_id, title, chat FROM live.chat")
+        # Of a chat's settings only its tags.
+        conn.execute("""CREATE TABLE chat AS SELECT id, user_id, title, chat,
+                        CASE WHEN json_valid(meta) THEN json_extract(meta, '$.tags') END AS tags FROM live.chat""")
         conn.execute("COMMIT")
     finally:
         conn.close()

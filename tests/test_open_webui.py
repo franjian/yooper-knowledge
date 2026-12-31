@@ -52,10 +52,10 @@ def importer(db, live, tmp_path):
     return go
 
 
-def put(live, chat_id, body, user=ME, title="A title"):
+def put(live, chat_id, body, user=ME, title="A title", meta="{}"):
     live[1].execute("DELETE FROM chat WHERE id = ?", (chat_id,))
     raw = body if isinstance(body, str) else json.dumps(body)
-    live[1].execute("INSERT INTO chat VALUES (?, ?, ?, ?, '{}')", (chat_id, user, title, raw))
+    live[1].execute("INSERT INTO chat VALUES (?, ?, ?, ?, ?)", (chat_id, user, title, raw, meta))
 
 
 def test_second_run_adds_nothing_and_a_grown_chat_only_its_new_messages(importer, live, db):
@@ -170,3 +170,19 @@ def test_the_snapshot_holds_no_sign_in_data(live, tmp_path):
     with sqlite3.connect(copy) as conn:
         assert {r[0] for r in conn.execute("SELECT name FROM sqlite_master")} == {"user", "chat"}
         assert [r[1] for r in conn.execute("PRAGMA table_info(user)")] == ["id"]
+
+
+def test_a_chats_own_tags_are_read(importer, live, db, monkeypatch, caplog, tmp_path):
+    monkeypatch.setenv("TAGGING_SINCE", "2020-01-01")
+    for name, meta in [("a", {"tags": ["cooking", "Archive"]}), ("s", {"tags": ["skip"]}),
+                       ("both", {"tags": ["skip", "archive"]}), ("other", {"tags": ["cooking"]}),
+                       ("none", {}), ("null", None)]:
+        put(live, name, chat(msg("user", "hi", 0)), meta=json.dumps(meta))
+    put(live, "broken", chat(msg("user", "hi", 0)), meta="{")
+    put(live, "typed", chat(msg("user", "hi #archive", 0)), meta='{"tags": ["skip"]}')
+    assert importer() == 0
+    assert dict(db.execute("SELECT source_id, verdict FROM waiting.verdict")) == {
+        "a": "archive", "s": "left out", "both": "archive", "typed": "archive"}
+    caplog.set_level("INFO")
+    open_webui.count(tmp_path / "copy.db", ME)
+    assert "8 chats, nothing stored; 5 have tags; marked by hand: 3 to archive, 1 to leave out" in caplog.text
