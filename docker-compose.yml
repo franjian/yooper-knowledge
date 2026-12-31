@@ -33,6 +33,7 @@ services:
       FILTER_PASSWORD: ${DB_FILTER_PASSWORD:?}
       APP_PASSWORD: ${DB_APP_PASSWORD:?}
       PUBLIC_PASSWORD: ${DB_PUBLIC_PASSWORD:?}
+      EMBED_PASSWORD: ${DB_EMBED_PASSWORD:?}
     networks: [db]
     depends_on:
       db: {condition: service_healthy}
@@ -107,6 +108,23 @@ services:
       # Sources whose chats never go to the approval page, such as a machine used for work.
       REVIEW_SKIP_SOURCES: ${REVIEW_SKIP_SOURCES?set REVIEW_SKIP_SOURCES in .env, it may be empty}
     networks: [db]
+    mem_limit: 256m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Vectors for search by meaning: bin/embed.sh. It reaches the database and the gateway, and has no way out to the internet.
+  embed:
+    image: query-archive:local
+    profiles: [embed]
+    command: ["python", "-m", "archive.embed"]
+    user: "${ARCHIVE_UID:-1000}:${ARCHIVE_GID:-1000}"
+    environment:
+      DATABASE_URL: postgresql://archive_embed:${DB_EMBED_PASSWORD:?}@db:5432/archive
+      EMBED_URL: ${EMBED_URL:-http://litellm:4000}
+      # It may use one model, on your own machine. The job refuses a key that may use more.
+      EMBED_KEY: ${EMBED_KEY:?}
+    networks: [db, ingest]
     mem_limit: 256m
     read_only: true
     cap_drop: [ALL]

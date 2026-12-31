@@ -174,7 +174,7 @@ def test_ordinary_text_is_ready(db, model, text):
     (0.9, "people: the model found something"),
     (0.3, "people: the model is not sure"),
     (0.999, "not checked: the local model failed (neither yes nor no)"),
-    ("broken", "not checked: the local model failed (HTTPError)"),
+    ("broken", "not checked: the local model failed (HTTP 500)"),
 ])
 def test_a_yes_a_doubt_and_a_failure_hold(db, model, answer, reason):
     model.answers["private details about a real person"] = answer
@@ -197,6 +197,13 @@ def test_a_failed_check_is_tried_again(db, model):
     model.answers.clear()
     assert check(model) == 0
     assert verdict(db, chat)[0] == "ready"
+
+
+def test_a_chat_without_a_clear_answer_is_held_but_is_no_failure(db, model):
+    model.answers["<chat>"] = 0.999
+    chat = add(PLAIN)
+    assert check(model) == 0
+    assert verdict(db, chat)[:2] == ("held", ["not checked: the local model failed (neither yes nor no)"])
 
 
 def test_only_the_owners_chats_are_sorted_and_each_version_once(db, model):
