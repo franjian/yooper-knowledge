@@ -181,6 +181,8 @@ The page gets no database login. It joins the Docker network `query-archive-hand
 | `POST /search` | `{"words": "..."}`, and optionally `meaning` (true: the 50 chats closest to the question, whatever words they use), `questions` (true: only what the owner wrote), `engine` and `year`. `chats`: ids, best match first, at most 500. `by`: `meaning`, or `words` if that was asked for or the model did not answer. `passages`: by meaning only, for each chat the closest passage, as the number of the message in `/chats` and the character it starts at. `engines`: every value `engine` can have. No text, so the page shows its own copy |
 | `POST /chats/<id>/approve` | `{"digest": "...", "override": false}`. 409 with the reason when the chat changed, is held back without the override, or is not up for approval |
 | `POST /chats/<id>/withdraw` | unpublish, or keep private |
+| `GET /left-out` | `chats`: every chat its tags kept out of the archive, newest first: `id`, `started_at`, `engine`, `source`, `tags`, `set_by`, `days_left` until its text is deleted, and `title`, null when it may hold a credential. No messages |
+| `POST /left-out/<id>/archive` | the owner wants it after all: marks it by hand and moves it into the archive. 409 when it is not in the list any more |
 
 - A chat in neither list must be removed from the page: it may hold a credential, or is not to be published.
 - Send the digest of the text that was on the screen, and only when the owner presses the button, never from a job.
