@@ -5,6 +5,7 @@ import psycopg
 import pytest
 from conftest import INGEST, OWNER, write_fingerprints
 from fastapi.testclient import TestClient
+from test_embed import embedder, fill  # noqa: F401  (embedder is a fixture)
 from test_review import PLAIN, T0, add, check, model, published, verdict  # noqa: F401  (model is a fixture)
 
 from archive.store import Message, save
@@ -157,6 +158,73 @@ def test_search_does_not_look_in_hidden_messages(db, model, page):  # noqa: F811
              messages=[Message("system", "Be a pirate.", T0), Message("user", "Hi", T0)])
     check(model)
     assert search(page, "pirate") == []
+
+
+@pytest.fixture
+def meaning(page, embedder, monkeypatch):  # noqa: F811
+    """Search by meaning with the fake model: chats, passages and how it searched."""
+    import archive.handover
+
+    monkeypatch.setattr(archive.handover, "model", embedder)
+
+    def ask(words, **more):
+        reply = page.post("/search", json={"words": words, "meaning": True, **more})
+        assert reply.status_code == 200
+        found = reply.json()
+        return found["chats"], found["passages"], found["by"]
+    return ask
+
+
+def test_a_question_finds_a_chat_that_shares_no_words_with_it(db, model, page, embedder, meaning):  # noqa: F811
+    cats = add(["Why does mine purr?", "It is happy."], source_id="c2")
+    chat = add(["Something else first.", "Sure. " * 300 + "\n\nWait for the last frost."])
+    check(model)
+    fill(embedder)
+    assert search(page, "vegetable garden") == []
+    chats, passages, by = meaning("vegetable garden")
+    assert (chats, by) == ([chat, cats], "meaning")
+    nth, start = passages[str(chat)]
+    assert nth == 1 and "frost" in listed(page)[0][chat]["messages"][nth]["text"][start:]
+    assert embedder.asked[-1]["input"] == ["search_query: vegetable garden"]
+    assert meaning("feline")[0] == [cats, chat]
+
+
+def test_search_by_meaning_has_the_same_filters(db, model, page, embedder, meaning):  # noqa: F811
+    chat = add(["Hello", "Wait for the last frost."])
+    check(model)
+    fill(embedder)
+    year = T0.year
+    assert meaning("tomato", engine="open-webui", year=year)[0] == [chat]
+    assert meaning("tomato", engine="chatgpt")[0] == meaning("tomato", year=year - 1)[0] == []
+    assert meaning("tomato")[1] == {str(chat): [1, 0]} and meaning("tomato", questions=True)[1] == {str(chat): [0, 0]}
+
+
+def test_search_by_meaning_never_names_a_chat_that_is_not_handed_over(
+        db, model, page, embedder, meaning):  # noqa: F811
+    add(["tomato: my password is hunter2!"])
+    add(["my tomatoes, unchecked"], engine="litellm")
+    never = add(["tomato"], source_id="c2")
+    check(model)
+    fill(embedder)
+    assert meaning("tomato")[0] == [never]
+    db.execute("INSERT INTO never_publish VALUES ('open-webui', 'c2')")
+    assert meaning("tomato") == ([], {}, "meaning")
+
+
+def test_without_the_model_it_searches_for_the_words_and_says_so(
+        db, model, page, embedder, meaning, monkeypatch):  # noqa: F811
+    chat = add(["When should I plant tomatoes?"])
+    check(model)
+    fill(embedder)
+    embedder.status = 503
+    assert meaning("planting tomato") == ([chat], {}, "words")
+    embedder.models, embedder.status = ["local-model", "hosted-model"], 200
+    del embedder.model  # as after a restart
+    asked = len(embedder.asked)
+    assert meaning("planting tomato")[2] == "words" and len(embedder.asked) == asked  # nothing was sent
+    monkeypatch.setattr("archive.handover.model", None)
+    assert meaning("planting tomato")[2] == "words"
+    assert page.post("/search", json={"words": "tomato"}).json()["by"] == "words"
 
 
 def test_withdraw(db, model, page):  # noqa: F811

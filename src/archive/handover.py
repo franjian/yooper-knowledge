@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from archive import mask, review
+from archive import embedding, mask, review
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 log = logging.getLogger("archive.handover")
@@ -23,6 +23,9 @@ log = logging.getLogger("archive.handover")
 TOKEN = os.environ["HANDOVER_TOKEN"]
 if len(TOKEN) < 20:
     raise SystemExit("HANDOVER_TOKEN is missing or too short")
+
+# Someone waits for the answer, so a model that is slow counts as away.
+model = embedding.from_env(timeout=5) if os.environ.get("EMBED_URL") else None
 
 
 class Approval(BaseModel):
@@ -32,6 +35,7 @@ class Approval(BaseModel):
 
 class Search(BaseModel):
     words: Annotated[str, Field(min_length=1, max_length=200)]  # as in a web search: "a phrase", or, -without
+    meaning: bool = False  # words is a question in plain language: the chats closest to it, whatever words they use
     questions: bool = False  # look only in what the owner wrote
     engine: Annotated[str, Field(max_length=50)] | None = None
     year: Annotated[int, Field(ge=2000, le=2100)] | None = None
@@ -87,28 +91,66 @@ def chats() -> dict:
     return {"chats": found, "waiting": waiting}
 
 
-@app.post("/search", dependencies=[Depends(authorized)])
-def search(wanted: Search) -> dict:
-    """Ids only, best first. The page shows its own copy of a chat, so it can never show one it was not handed."""
-    with connect() as conn:
-        found = conn.execute(
+def searchable(conn: psycopg.Connection, wanted: Search) -> list[int]:
+    """The chats that may be handed over, and of those only the ones asked for."""
+    return [chat for chat, in conn.execute(
+        """SELECT c.id FROM conversation c JOIN review r ON r.conversation_id = c.id
+           WHERE NOT r.secret
+             AND NOT EXISTS (SELECT 1 FROM never_publish n WHERE (n.engine, n.source_id) = (c.engine, c.source_id))
+             AND (%(engine)s::text IS NULL OR c.engine = %(engine)s)
+             AND (%(year)s::int IS NULL OR extract(year FROM c.started_at) = %(year)s)""", wanted.model_dump())]
+
+
+def by_words(conn: psycopg.Connection, asked: dict) -> list[int]:
+    return [chat for chat, in conn.execute(
             """WITH q AS (SELECT websearch_to_tsquery('english', %(words)s) AS q),
                     hit AS (SELECT m.conversation_id, max(ts_rank_cd(m.search_tsv, q, 1)) AS rank
                             FROM message m, q WHERE m.search_tsv @@ q AND m.role = ANY(%(roles)s) GROUP BY 1),
                     chat AS (SELECT c.*,
                                     NOT %(questions)s AND to_tsvector('english', coalesce(c.title, '')) @@ q AS titled
-                             FROM conversation c, q)
-               SELECT c.id FROM chat c JOIN review r ON r.conversation_id = c.id
-               LEFT JOIN hit ON hit.conversation_id = c.id
-               WHERE NOT r.secret AND (c.titled OR hit.rank IS NOT NULL)
-                 AND NOT EXISTS (SELECT 1 FROM never_publish n WHERE (n.engine, n.source_id) = (c.engine, c.source_id))
-                 AND (%(engine)s::text IS NULL OR c.engine = %(engine)s)
-                 AND (%(year)s::int IS NULL OR extract(year FROM c.started_at) = %(year)s)
-               ORDER BY c.titled DESC, hit.rank DESC NULLS LAST, c.last_at DESC, c.id LIMIT 500""",
-            wanted.model_dump() | {"roles": ["user"] if wanted.questions else ["user", "assistant"]}).fetchall()
+                             FROM conversation c, q WHERE c.id = ANY(%(chats)s))
+               SELECT c.id FROM chat c LEFT JOIN hit ON hit.conversation_id = c.id
+               WHERE c.titled OR hit.rank IS NOT NULL
+               ORDER BY c.titled DESC, hit.rank DESC NULLS LAST, c.last_at DESC, c.id LIMIT 500""", asked)]
+
+
+def by_meaning(conn: psycopg.Connection, asked: dict, vector: str) -> dict[int, tuple[int, int]]:
+    """The 50 closest chats, closest first. Each with its closest passage: which message, and where in it.
+
+    Messages are counted from 0, the way /chats lists them. Something is always closest, however far away it is.
+    """
+    return {chat: (nth, start) for chat, nth, start in conn.execute(
+            """SELECT b.chat, (SELECT count(*) FROM message e WHERE e.conversation_id = b.chat
+                                AND e.role IN ('user', 'assistant') AND (e.created_at, e.id) < (b.created_at, b.id)),
+                       b.start
+                FROM (SELECT DISTINCT ON (m.conversation_id) m.conversation_id AS chat, m.id, m.created_at, v.start,
+                             v.embedding <=> %(vector)s::vector AS distance
+                      FROM message_embedding v JOIN message m ON m.id = v.message_id
+                      WHERE m.conversation_id = ANY(%(chats)s) AND m.role = ANY(%(roles)s)
+                      ORDER BY chat, distance, m.id, v.start) b
+                ORDER BY b.distance, b.chat LIMIT 50""", asked | {"vector": vector})}
+
+
+@app.post("/search", dependencies=[Depends(authorized)])
+def search(wanted: Search) -> dict:
+    """Ids only, best first. The page shows its own copy of a chat, so it can never show one it was not handed."""
+    vector = None
+    if wanted.meaning:
+        try:
+            if model is None:
+                raise embedding.ModelError("EMBED_URL is not set")
+            vector, = model([wanted.words], embedding.QUESTION)
+        except embedding.ModelError as exc:
+            log.warning("search by meaning is not available, searching for the words: %s", exc)
+    with connect() as conn:
+        asked = wanted.model_dump() | {"chats": searchable(conn, wanted),
+                                       "roles": ["user"] if wanted.questions else ["user", "assistant"]}
+        passages = by_meaning(conn, asked, vector) if vector else {}
+        found = list(passages) if vector else by_words(conn, asked)
         engines = conn.execute("""SELECT DISTINCT c.engine FROM conversation c JOIN review r ON r.conversation_id = c.id
                                   WHERE NOT r.secret ORDER BY 1""").fetchall()
-    return {"chats": [r[0] for r in found], "engines": [r[0] for r in engines]}
+    return {"chats": found, "engines": [r[0] for r in engines], "by": "meaning" if vector else "words",
+            "passages": passages}
 
 
 @app.post("/chats/{chat}/approve", dependencies=[Depends(authorized)])
