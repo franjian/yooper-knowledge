@@ -137,7 +137,7 @@ The page gets no database login. It joins the Docker network `query-archive-hand
 | Request | What it does |
 |---|---|
 | `GET /chats` | `chats`: every checked chat without a credential, with its digest, state, reasons and decision, and without system and tool messages. `waiting`: ids of chats that changed and are not checked yet |
-| `POST /search` | `{"words": "..."}`, and optionally `questions` (true: only what the owner wrote), `engine` and `year`. `chats`: ids, best match first, at most 500. `engines`: every value `engine` can have. No text, so the page shows its own copy |
+| `POST /search` | `{"words": "..."}`, and optionally `meaning` (true: the 50 chats closest to the question, whatever words they use), `questions` (true: only what the owner wrote), `engine` and `year`. `chats`: ids, best match first, at most 500. `by`: `meaning`, or `words` if that was asked for or the model did not answer. `passages`: by meaning only, for each chat the closest passage, as the number of the message in `/chats` and the character it starts at. `engines`: every value `engine` can have. No text, so the page shows its own copy |
 | `POST /chats/<id>/approve` | `{"digest": "...", "override": false}`. 409 with the reason when the chat changed, is held back without the override, or is not up for approval |
 | `POST /chats/<id>/withdraw` | unpublish, or keep private |
 

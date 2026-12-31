@@ -161,7 +161,10 @@ services:
       SECRET_GUARD_FP: /run/vault-fp/fingerprints.json
       DATABASE_URL: postgresql://archive_app:${DB_APP_PASSWORD:?}@db:5432/archive
       HANDOVER_TOKEN: ${HANDOVER_TOKEN:?}
-    networks: [db, handover]
+      # For search by meaning. The words asked for go to this one model. Without it, search looks for the words.
+      EMBED_URL: ${EMBED_URL:-http://litellm:4000}
+      EMBED_KEY: ${EMBED_KEY:?}
+    networks: [db, handover, ingest]
     mem_limit: 256m
     read_only: true
     cap_drop: [ALL]
