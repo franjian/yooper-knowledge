@@ -45,7 +45,7 @@ def schema():
                  "archive_embed": "test", "archive_tagger": "test"}
     assert migrate.run(OWNER, passwords) == [
         "001_init.sql", "002_publish.sql", "003_message_source_id.sql", "004_embedding.sql", "005_exact_search.sql",
-        "006_waiting.sql"]
+        "006_waiting.sql", "007_hand_tags.sql"]
     os.environ["DATABASE_URL"] = INGEST
     os.environ["SKIP_SOURCES"] = "bot-*, health-check,"
     os.environ["HANDOVER_TOKEN"] = "made-up-token-for-tests"

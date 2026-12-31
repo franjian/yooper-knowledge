@@ -46,6 +46,7 @@ class Call:
     cost_usd: float | None
     history: tuple[Message, ...]
     answer: tuple[Message, ...]
+    tags: tuple[str, ...] = ()
 
 
 def calls(request: ExportTraceServiceRequest, skip_sources: Sequence[str]) -> Iterator[Call]:
@@ -102,6 +103,7 @@ def _call(span: Any, skip_sources: Sequence[str]) -> Call | None:
         cost_usd=a.get("gen_ai.cost.total_cost"),
         history=tuple(history),
         answer=tuple(answer),
+        tags=_tags(a),
     )
 
 
@@ -114,10 +116,21 @@ def _time(nanos: int) -> datetime:
     return datetime.fromtimestamp(nanos / 1e9, UTC)
 
 
+def _headers(a: dict[str, Any]) -> dict[str, Any]:
+    return {str(k).lower(): v for k, v in _dict(a.get("metadata.requester_custom_headers")).items()}
+
+
+def _tags(a: dict[str, Any]) -> tuple[str, ...]:
+    """The request's own tags: the header x-litellm-tags, or `tags` in its metadata."""
+    listed = _dict(a.get("metadata.requester_metadata")).get("tags")
+    return (*str(_headers(a).get("x-litellm-tags") or "").split(","),
+            *(str(tag) for tag in (listed if isinstance(listed, list) else [])))
+
+
 def _session_id(a: dict[str, Any]) -> str | None:
     found = _dict(a.get("metadata.requester_metadata")).get("session_id")
     if not found:
-        headers = {str(k).lower(): v for k, v in _dict(a.get("metadata.requester_custom_headers")).items()}
+        headers = _headers(a)
         found = next((headers[h] for h in SESSION_HEADERS if headers.get(h)), None)
     return mask(clean_text(str(found))) if found else None
 

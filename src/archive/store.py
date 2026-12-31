@@ -12,6 +12,7 @@ from typing import NamedTuple
 import psycopg
 from psycopg import sql
 
+from archive.marks import by_hand
 from archive.mask import mask
 
 ROLES = {"system", "user", "assistant", "tool"}
@@ -133,8 +134,11 @@ def save(
     started_at: datetime,
     last_at: datetime,
     title: str | None = None,
+    tags: Sequence[str] = (),
 ) -> Saved:
     """Store a conversation, masked, in the archive or the waiting room. Call it inside a transaction.
+
+    A chat that waits gets its verdict at once if a person marked it: see marks.py. `tags` are the source's own.
 
     The title is only set on a new conversation, so one changed in the archive stays changed.
     In the archive, a message whose source_id is already stored, in any conversation, is not stored again.
@@ -143,6 +147,15 @@ def save(
     source_id, messages = mask(source_id), masked(messages)
     title = mask(clean_text(title)) if title else None
     schema = "waiting" if _waits(conn, engine, source_id, started_at) else "public"
+    marked = schema == "waiting" and by_hand((m.text for m in messages if m.role == "user"), title, tags)
+    if marked:
+        # A mark that is new or was changed counts, also for a chat whose text was deleted meanwhile.
+        conn.execute(
+            """INSERT INTO waiting.verdict AS v (engine, source_id, set_by, verdict, last_at)
+               VALUES (%s, %s, 'hand', %s, 'epoch')
+               ON CONFLICT (engine, source_id) DO UPDATE
+                 SET tags = '{}', set_by = 'hand', verdict = excluded.verdict, last_at = 'epoch', set_at = now()
+                 WHERE (v.set_by, v.verdict) <> ('hand', excluded.verdict)""", (engine, source_id, marked))
     if schema == "waiting" and conn.execute(
             """SELECT 1 FROM waiting.verdict v WHERE v.engine = %s AND v.source_id = %s AND v.last_at >= %s
                  AND NOT EXISTS (SELECT 1 FROM waiting.conversation c

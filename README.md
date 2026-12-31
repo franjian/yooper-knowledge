@@ -104,6 +104,12 @@ on is masked and stored in a separate schema, `waiting`, until its verdict is kn
 `waiting.verdict` holds the tags and the verdict without any text, and is kept, so that an importer that offers the same
 chat every night does not bring it back until it has something new.
 
+A person's own mark decides at once and is never overruled: `#archive` or `#skip`, as a word by itself at the end of a
+message they typed (the last one counts), else at the end of the chat's or session's name, else the tag `archive` or
+`skip` on an Open WebUI chat, or on a LiteLLM request (the header `x-litellm-tags`, or `tags` in its metadata). A mark inside a text, in an answer or in a system message does not count. Open WebUI's own
+tag generator, when it is on, replaces a chat's tags after each answer; the typed mark is safe from that.
+`bin/import-open-webui.sh --count` says how many chats have tags and marks, and stores nothing.
+
 - Chats that started before the date, and chats that are already archived, go into the archive as before.
 - Search, the vectors, the publish filter and the approval page have no rights on `waiting`. The role `archive_tagger` can
   move and clean up, and nothing else.

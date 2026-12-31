@@ -66,6 +66,7 @@ def store_call(conn: psycopg.Connection, call: Call) -> bool:
             messages=[*call.history, *call.answer],
             started_at=call.started_at,
             last_at=call.ended_at,
+            tags=call.tags,
         )
         conn.execute(
             sql.SQL("""INSERT INTO {}.call (call_id, conversation_id, source, model, provider, status,
